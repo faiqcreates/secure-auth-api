@@ -29,8 +29,15 @@ const envSchema = z
     TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
+    // Pooled Neon URL used by the app at runtime. (DIRECT_URL, for migrations, is read by prisma.config.ts only.)
+    DATABASE_URL: z
+      .string({ error: "is required" })
+      .regex(/^postgres(ql)?:\/\/\S+$/, "must be a postgres:// or postgresql:// URL"),
   })
   .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production" && !/[?&]sslmode=(require|verify-ca|verify-full)\b/.test(env.DATABASE_URL)) {
+      ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: "production requires sslmode=require or stricter" });
+    }
     if (env.NODE_ENV === "production") {
       for (const origin of env.CORS_ORIGINS) {
         if (!origin.startsWith("https://")) {
