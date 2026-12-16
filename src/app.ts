@@ -1,0 +1,47 @@
+import express, { type Express } from "express";
+import helmet from "helmet";
+import cors from "cors";
+import { pinoHttp } from "pino-http";
+import type { Logger } from "pino";
+import type { Env } from "./config/env.js";
+import { globalRateLimit } from "./middleware/rateLimit.js";
+import { errorHandler, notFound } from "./middleware/errorHandler.js";
+
+export const API_PREFIX = "/api/v1";
+export const JSON_BODY_LIMIT = "10kb";
+
+export function createApp(env: Env, logger: Logger): Express {
+  const app = express();
+
+  // Only trust X-Forwarded-For from the configured number of proxy hops.
+  app.set("trust proxy", env.TRUST_PROXY);
+  app.disable("x-powered-by");
+
+  app.use(pinoHttp({ logger }));
+  app.use(helmet());
+
+  const allowed = new Set(env.CORS_ORIGINS);
+  app.use(
+    cors({
+      // Exact-match allowlist. Unknown origins get no CORS headers, so the browser blocks them.
+      origin: (origin, cb) => cb(null, origin !== undefined && allowed.has(origin)),
+      credentials: true,
+      methods: ["GET", "POST"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+      maxAge: 600,
+    }),
+  );
+
+  app.use(globalRateLimit(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX));
+  app.use(express.json({ limit: JSON_BODY_LIMIT, strict: true }));
+
+  const api = express.Router();
+  api.get("/health", (_req, res) => {
+    res.json({ status: "ok" });
+  });
+  app.use(API_PREFIX, api);
+
+  app.use(notFound);
+  app.use(errorHandler(logger));
+  return app;
+}

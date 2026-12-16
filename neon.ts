@@ -7,7 +7,8 @@ export default defineConfig({
   preview: {
     realtime: true,
   },
-  auth: true,
+  // Auth is hand-built in this API; Neon is used only as Postgres.
+  auth: false,
   buckets: {
     uploads: { access: "private" },
   },
