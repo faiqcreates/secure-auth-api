@@ -29,8 +29,37 @@ const envSchema = z
     TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
     RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
+    // Pooled Neon URL used by the app at runtime. (DIRECT_URL, for migrations, is read by prisma.config.ts only.)
+    DATABASE_URL: z
+      .string({ error: "is required" })
+      .regex(/^postgres(ql)?:\/\/\S+$/, "must be a postgres:// or postgresql:// URL"),
+    // HS256 signing key for access tokens. Generate with:
+    // node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+    JWT_SECRET: z
+      .string({ error: "is required" })
+      .min(32, "must be at least 32 characters (use 32 random bytes, base64url)")
+      .regex(/^\S+$/, "must not contain whitespace"),
+    JWT_ISSUER: z.string().min(1).max(100).default("secure-auth-api"),
+    JWT_AUDIENCE: z.string().min(1).max(100).default("secure-auth-api-client"),
+    REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+    // Secure cookie flag. Always on in production (enforced below); may be "false" only in development/test over plain http.
+    COOKIE_SECURE: z
+      .enum(["true", "false"], { error: 'must be "true" or "false"' })
+      .default("true")
+      .transform((v) => v === "true"),
+    LOCKOUT_THRESHOLD: z.coerce.number().int().min(3).max(20).default(5),
+    LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+    AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
+    AUTH_RATE_LIMIT_IP_MAX: z.coerce.number().int().min(1).default(20),
+    AUTH_RATE_LIMIT_EMAIL_MAX: z.coerce.number().int().min(1).default(10),
   })
   .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production" && !/[?&]sslmode=(require|verify-ca|verify-full)\b/.test(env.DATABASE_URL)) {
+      ctx.addIssue({ code: "custom", path: ["DATABASE_URL"], message: "production requires sslmode=require or stricter" });
+    }
+    if (env.NODE_ENV === "production" && !env.COOKIE_SECURE) {
+      ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "must be true in production" });
+    }
     if (env.NODE_ENV === "production") {
       for (const origin of env.CORS_ORIGINS) {
         if (!origin.startsWith("https://")) {

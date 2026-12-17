@@ -1,6 +1,11 @@
 import { createApp } from "./app.js";
 import { EnvError, loadEnv } from "./config/env.js";
+import { createAccessTokenService } from "./lib/jwt.js";
 import { createLogger } from "./lib/logger.js";
+import { createDummyHash } from "./lib/password.js";
+import { createPrismaClient } from "./lib/prisma.js";
+import { createAuditService } from "./modules/audit/audit.service.js";
+import { createAuthService } from "./modules/auth/auth.service.js";
 
 let env;
 try {
@@ -12,7 +17,20 @@ try {
 }
 
 const logger = createLogger(env.LOG_LEVEL);
-const app = createApp(env, logger);
+const prisma = createPrismaClient(env.DATABASE_URL);
+
+const authService = createAuthService({
+  db: prisma,
+  audit: createAuditService(prisma, logger),
+  tokens: createAccessTokenService({ secret: env.JWT_SECRET, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE }),
+  // Once, at startup, with the same argon2id parameters as every real hash.
+  dummyHash: await createDummyHash(),
+  lockoutThreshold: env.LOCKOUT_THRESHOLD,
+  lockoutMinutes: env.LOCKOUT_MINUTES,
+  refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+});
+
+const app = createApp(env, logger, { authService });
 
 const server = app.listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, "server listening");
@@ -21,11 +39,13 @@ const server = app.listen(env.PORT, () => {
 function shutdown(signal: string) {
   logger.info({ signal }, "shutting down");
   server.close((err) => {
-    if (err) {
-      logger.error({ err }, "error during shutdown");
-      process.exit(1);
-    }
-    process.exit(0);
+    void prisma.$disconnect().finally(() => {
+      if (err) {
+        logger.error({ err }, "error during shutdown");
+        process.exit(1);
+      }
+      process.exit(0);
+    });
   });
   // Force exit if connections do not drain in time.
   setTimeout(() => process.exit(1), 10_000).unref();

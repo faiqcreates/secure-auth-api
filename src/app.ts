@@ -6,11 +6,18 @@ import type { Logger } from "pino";
 import type { Env } from "./config/env.js";
 import { globalRateLimit } from "./middleware/rateLimit.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
+import { createAuthRouter } from "./modules/auth/auth.routes.js";
+import type { AuthService } from "./modules/auth/auth.service.js";
 
 export const API_PREFIX = "/api/v1";
 export const JSON_BODY_LIMIT = "10kb";
 
-export function createApp(env: Env, logger: Logger): Express {
+export interface AppDeps {
+  /** When omitted (e.g. infrastructure-only tests) the /auth routes are not mounted. */
+  authService?: AuthService;
+}
+
+export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express {
   const app = express();
 
   // Only trust X-Forwarded-For from the configured number of proxy hops.
@@ -39,6 +46,7 @@ export function createApp(env: Env, logger: Logger): Express {
   api.get("/health", (_req, res) => {
     res.json({ status: "ok" });
   });
+  if (deps.authService) api.use("/auth", createAuthRouter(deps.authService, env));
   app.use(API_PREFIX, api);
 
   app.use(notFound);

@@ -1,0 +1,115 @@
+// Data model for secure-auth-api.
+// Connection URLs live in prisma.config.ts (migrations) and src/lib/prisma.ts (runtime).
+// No secret or raw token is ever stored: passwords are argon2id hashes, tokens are SHA-256 hashes.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum TokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum AuditEvent {
+  REGISTER
+  LOGIN_SUCCESS
+  LOGIN_FAILURE
+  ACCOUNT_LOCKED
+  LOGOUT
+  TOKEN_REFRESH
+  REFRESH_TOKEN_REUSE
+  EMAIL_VERIFICATION_SENT
+  EMAIL_VERIFIED
+  PASSWORD_RESET_REQUESTED
+  PASSWORD_RESET_COMPLETED
+  PASSWORD_CHANGED
+  ROLE_CHANGED
+  ACCESS_DENIED
+}
+
+model User {
+  id                String    @id @default(uuid()) @db.Uuid
+  /// Always stored trimmed and lower-cased by the app, so the unique index is case-insensitive in practice.
+  email             String    @unique @db.VarChar(254)
+  /// argon2id hash (PHC string). Never the password.
+  passwordHash      String
+  /// Server-side only: never set from client input.
+  role              Role      @default(USER)
+  emailVerifiedAt   DateTime?
+  /// Access tokens issued before this instant are rejected.
+  passwordChangedAt DateTime  @default(now())
+  /// Brute-force lockout state.
+  failedLoginCount  Int       @default(0)
+  lockedUntil       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  refreshTokens      RefreshToken[]
+  verificationTokens VerificationToken[]
+  auditLogs          AuditLog[]
+}
+
+model RefreshToken {
+  id           String        @id @default(uuid()) @db.Uuid
+  /// SHA-256 hex of the random token. The raw token only ever lives in the client cookie.
+  tokenHash    String        @unique @db.Char(64)
+  /// Every rotation keeps the familyId; reuse of an old token revokes the whole family.
+  familyId     String        @db.Uuid
+  userId       String        @db.Uuid
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  /// Set when this token is rotated; a used token presented again is a reuse signal.
+  replacedById String?       @unique @db.Uuid
+  replacedBy   RefreshToken? @relation("Rotation", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces     RefreshToken? @relation("Rotation")
+  createdAt    DateTime      @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+/// Email verification and password reset tokens: 32 random bytes, stored hashed, single use, short expiry.
+model VerificationToken {
+  id        String       @id @default(uuid()) @db.Uuid
+  tokenHash String       @unique @db.Char(64)
+  purpose   TokenPurpose
+  userId    String       @db.Uuid
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime     @default(now())
+
+  @@index([userId, purpose])
+  @@index([expiresAt])
+}
+
+/// Append-only security event log. Never holds passwords, tokens or emails.
+model AuditLog {
+  id        String     @id @default(uuid()) @db.Uuid
+  event     AuditEvent
+  /// Null for events with no known user (e.g. failed login for an unknown email). Kept if the user is deleted.
+  userId    String?    @db.Uuid
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ip        String?    @db.VarChar(45)
+  userAgent String?    @db.VarChar(256)
+  /// Small, sanitized key/value context (see audit.service.ts).
+  metadata  Json?
+  createdAt DateTime   @default(now())
+
+  @@index([userId, createdAt])
+  @@index([event, createdAt])
+}
