@@ -1,4 +1,4 @@
-import express, { type Express } from "express";
+import express, { type Express, type RequestHandler } from "express";
 import helmet from "helmet";
 import cors from "cors";
 import { pinoHttp } from "pino-http";
@@ -8,6 +8,8 @@ import { globalRateLimit } from "./middleware/rateLimit.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 import { createAuthRouter } from "./modules/auth/auth.routes.js";
 import type { AuthService } from "./modules/auth/auth.service.js";
+import { createUsersRouter } from "./modules/users/users.routes.js";
+import type { UsersService } from "./modules/users/users.service.js";
 
 export const API_PREFIX = "/api/v1";
 export const JSON_BODY_LIMIT = "10kb";
@@ -15,6 +17,9 @@ export const JSON_BODY_LIMIT = "10kb";
 export interface AppDeps {
   /** When omitted (e.g. infrastructure-only tests) the /auth routes are not mounted. */
   authService?: AuthService;
+  /** Both are needed to mount /users; built with createAuthenticate and createUsersService. */
+  authenticate?: RequestHandler;
+  usersService?: UsersService;
 }
 
 export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express {
@@ -47,6 +52,7 @@ export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express
     res.json({ status: "ok" });
   });
   if (deps.authService) api.use("/auth", createAuthRouter(deps.authService, env));
+  if (deps.authenticate && deps.usersService) api.use("/users", createUsersRouter(deps.usersService, deps.authenticate));
   app.use(API_PREFIX, api);
 
   app.use(notFound);

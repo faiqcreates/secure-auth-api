@@ -26,3 +26,10 @@ npm run dev            # http://localhost:3000/api/v1/health
 - Generic error responses; details are logged server-side only, and logs redact credentials and emails.
 - CI: typecheck, tests, `npm audit`; Dependabot for npm and Actions.
 - `POST /api/v1/auth/register` and `/login`: argon2id, password policy, enumeration-safe responses, lockout, 10-min JWT, and a refresh token in an HttpOnly cookie (stored hashed). See [SECURITY.md](SECURITY.md).
+- `POST /api/v1/auth/refresh`: rotates the refresh cookie in one DB transaction and returns a new access token. Replaying an old token revokes the whole session family. Origin-checked and rate-limited.
+- `POST /api/v1/auth/logout`: revokes the session family and clears the cookie. Always 204.
+- `GET /api/v1/users/me`: needs `Authorization: Bearer <accessToken>` and returns only safe profile fields.
+
+## Client notes
+- Send refresh and logout from the browser with `credentials: "include"`, from an allowed origin. Requests without an `Origin` header are refused.
+- Serialize refresh calls (one in flight at a time, across tabs). Two parallel refreshes with the same cookie are treated as token theft, and the user is logged out.
