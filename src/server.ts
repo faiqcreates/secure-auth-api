@@ -4,6 +4,7 @@ import { createAccessTokenService } from "./lib/jwt.js";
 import { createLogger } from "./lib/logger.js";
 import { createBackground, createMockMailer, MailerConfigError } from "./lib/mailer.js";
 import { createAccountService } from "./modules/account/account.service.js";
+import { createAdminService } from "./modules/admin/admin.service.js";
 import { createDummyHash } from "./lib/password.js";
 import { createPrismaClient } from "./lib/prisma.js";
 import { createAuditService } from "./modules/audit/audit.service.js";
@@ -62,6 +63,8 @@ const app = createApp(env, logger, {
   authenticate: createAuthenticate(tokens, prisma),
   usersService: createUsersService(prisma),
   accountService,
+  adminService: createAdminService(prisma),
+  audit,
 });
 
 const server = app.listen(env.PORT, () => {

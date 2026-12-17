@@ -37,6 +37,8 @@ enum AuditEvent {
   PASSWORD_CHANGED
   ROLE_CHANGED
   ACCESS_DENIED
+  /// An authenticated user without the required role hit a role-protected route.
+  ROLE_DENIED
 }
 
 model User {

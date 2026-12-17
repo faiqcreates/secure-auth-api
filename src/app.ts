@@ -7,6 +7,9 @@ import type { Env } from "./config/env.js";
 import { globalRateLimit } from "./middleware/rateLimit.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 import { createAccountRouter } from "./modules/account/account.routes.js";
+import { createAdminRouter } from "./modules/admin/admin.routes.js";
+import type { AdminService } from "./modules/admin/admin.service.js";
+import type { AuditService } from "./modules/audit/audit.service.js";
 import type { AccountService } from "./modules/account/account.service.js";
 import { createAuthRouter } from "./modules/auth/auth.routes.js";
 import type { AuthService } from "./modules/auth/auth.service.js";
@@ -24,7 +27,30 @@ export interface AppDeps {
   usersService?: UsersService;
   /** Mounts the account flows under /auth; needs authenticate too (for change-password). */
   accountService?: AccountService;
+  /** Mounts /admin (ADMIN only); needs authenticate and audit too. */
+  adminService?: AdminService;
+  audit?: AuditService;
 }
+
+/**
+ * helmet tuned for a JSON-only API: the CSP allows nothing to load, run or frame,
+ * so even a response a browser renders by mistake cannot execute script.
+ */
+export const HELMET_OPTIONS = {
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+  frameguard: { action: "deny" },
+  strictTransportSecurity: { maxAge: 31_536_000, includeSubDomains: true },
+  referrerPolicy: { policy: "no-referrer" },
+  crossOriginResourcePolicy: { policy: "same-origin" },
+} as const;
 
 export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express {
   const app = express();
@@ -34,7 +60,12 @@ export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express
   app.disable("x-powered-by");
 
   app.use(pinoHttp({ logger }));
-  app.use(helmet());
+  app.use(helmet(HELMET_OPTIONS));
+  // API responses carry tokens and personal data: no browser or proxy may cache any of them.
+  app.use((_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  });
 
   const allowed = new Set(env.CORS_ORIGINS);
   app.use(
@@ -58,6 +89,9 @@ export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express
   if (deps.authService) api.use("/auth", createAuthRouter(deps.authService, env));
   if (deps.accountService && deps.authenticate) api.use("/auth", createAccountRouter(deps.accountService, env, deps.authenticate));
   if (deps.authenticate && deps.usersService) api.use("/users", createUsersRouter(deps.usersService, deps.authenticate));
+  if (deps.authenticate && deps.adminService && deps.audit) {
+    api.use("/admin", createAdminRouter(deps.adminService, env, deps.authenticate, deps.audit));
+  }
   app.use(API_PREFIX, api);
 
   app.use(notFound);
