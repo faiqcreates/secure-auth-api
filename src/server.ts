@@ -6,6 +6,8 @@ import { createDummyHash } from "./lib/password.js";
 import { createPrismaClient } from "./lib/prisma.js";
 import { createAuditService } from "./modules/audit/audit.service.js";
 import { createAuthService } from "./modules/auth/auth.service.js";
+import { createUsersService } from "./modules/users/users.service.js";
+import { createAuthenticate } from "./middleware/authenticate.js";
 
 let env;
 try {
@@ -19,10 +21,12 @@ try {
 const logger = createLogger(env.LOG_LEVEL);
 const prisma = createPrismaClient(env.DATABASE_URL);
 
+const tokens = createAccessTokenService({ secret: env.JWT_SECRET, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE });
+
 const authService = createAuthService({
   db: prisma,
   audit: createAuditService(prisma, logger),
-  tokens: createAccessTokenService({ secret: env.JWT_SECRET, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE }),
+  tokens,
   // Once, at startup, with the same argon2id parameters as every real hash.
   dummyHash: await createDummyHash(),
   lockoutThreshold: env.LOCKOUT_THRESHOLD,
@@ -30,7 +34,11 @@ const authService = createAuthService({
   refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
 });
 
-const app = createApp(env, logger, { authService });
+const app = createApp(env, logger, {
+  authService,
+  authenticate: createAuthenticate(tokens, prisma),
+  usersService: createUsersService(prisma),
+});
 
 const server = app.listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, "server listening");

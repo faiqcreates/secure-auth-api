@@ -5,7 +5,7 @@
 | 1 | Scaffold + CI | ✅ Done |
 | 2 | Data layer (Prisma, migration, seed, audit) | ✅ Code done, migration pending (run by owner) |
 | 3 | Register + login | ✅ Code done, DB integration tests pending (run by owner) |
-| 4 | Sessions (refresh rotation, logout, /me) | — |
+| 4 | Sessions (refresh rotation, logout, /me) | ✅ Code done, DB integration tests pending (run by owner) |
 | 5 | Account flows (verify, forgot/reset, change password) | — |
 | 6 | RBAC, hardening, security tests, README, SECURITY.md | — |
 
@@ -63,3 +63,23 @@
 **Pending (owner):** run `tests/auth.int.test.ts` against a Neon test branch (real register, duplicate, login, cookie hash, lockout and audit rows).
 
 **Known limits:** see SECURITY.md (small common-password list, login before email verification until step 5, in-memory rate-limit store, lockout DoS, passwordChangedAt enforced from step 4).
+
+## Step 4: Sessions (code done, branch `feat/step-4-sessions`)
+**Packages:** none added. The Cookie header is parsed by hand (no cookie-parser).
+
+**Built**
+- `src/lib/tokens.ts`: `readRefreshCookie` accepts exactly one `refresh_token` of 43 base64url chars and nothing else (duplicates, quotes, oversize all count as missing). `clearRefreshCookie` uses the same attributes as when the cookie was set.
+- `auth.service.ts` `refresh`: one interactive `$transaction` that looks up the SHA-256, treats a used or revoked token as reuse (revoke the family + `REFRESH_TOKEN_REUSE` audit), rejects expired tokens, then does an atomic conditional claim (`updateMany … revokedAt null, replacedById null`; 0 rows = lost race = reuse). It then creates the child in the same family and links `replacedById`. Audits are written after commit, and their metadata holds only `reason`/`revokedCount`/`result`.
+- `auth.service.ts` `logout`: revokes the whole family, writes a `LOGOUT` audit, and is a no-op for missing or unknown tokens.
+- `auth.routes.ts`: `POST /auth/refresh` (200 + rotated cookie; otherwise a generic 401 `Invalid session` + cleared cookie) and `POST /auth/logout` (always 204 + cleared cookie). Both: per-IP limiter → Origin allowlist → empty `.strict()` body → `no-store`.
+- `src/middleware/requireOrigin.ts`: exact Origin match against `CORS_ORIGINS`; a missing or `null` Origin gets 403.
+- `src/middleware/authenticate.ts`: `Bearer` regex + 2 KB cap, `tokens.verify` (pinned HS256, iss, aud, exp), a user reload, the `issuedBeforePasswordChange` check. Same 401 + `WWW-Authenticate: Bearer` for every failure. Sets `req.auth = { userId, role }` with the role from the DB.
+- `src/modules/users/`: `GET /users/me` with an explicit select allowlist, the object rebuilt before it is returned, `no-store`.
+- `app.ts` / `server.ts`: mount `/users` when `authenticate` + `usersService` are provided.
+- SECURITY.md (new threats + known limits), README (endpoints + client notes).
+
+**Tests (222 passing, 8 DB tests skipped without TEST_DATABASE_URL):** rotation (same family, parent linked and revoked, fresh expiry, one transaction); the old token fails after rotation; reuse revokes the family (and only that family) and audits without secrets; a logged-out token counts as reuse; concurrent refresh (2 and 10 in parallel → at most one success, family revoked); a forced 0-row claim (lost race) issues nothing. Expired, unknown and revoked give the same result. Logout: family revoked, other sessions kept, idempotent, audit failure does not undo it. HTTP: cookie flags; missing, empty, unknown, tampered, short, long, SQL-ish, CRLF, 5 KB, duplicate and wrong-name cookies → the same 401, never reaching the service, and the real session survives. A body on refresh (userId, token, array, `__proto__`) → 400. Wrong, look-alike, path, `null`, missing and scheme-swapped Origin → 403 on both routes. Byte-identical logout responses. Per-IP 429 on refresh and logout. `/me`: safe keys only, no hash, lockout fields, token hash or cookie; 401 for no token, malformed headers, a tampered payload or signature, `alg:none`, the wrong key, expired, the wrong issuer, a pre-`passwordChangedAt` token, a deleted user, and the refresh cookie used as a bearer; a query-string id is ignored.
+
+**Pending (owner):** run `tests/sessions.int.test.ts` (real 5-way refresh race, reuse, logout, passwordChangedAt) and `tests/auth.int.test.ts` against the Neon test branch.
+
+**Known limits:** see SECURITY.md (no absolute max session age, no cleanup of old token rows, a lost race counts as reuse, cookie routes need Origin, the access token lives up to 10 min after logout, families not yet revoked on password change).

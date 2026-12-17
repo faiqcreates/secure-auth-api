@@ -28,3 +28,31 @@ export function refreshCookieOptions(secure: boolean, ttlDays: number): CookieOp
 export function setRefreshCookie(res: Response, token: string, secure: boolean, ttlDays: number): void {
   res.cookie(REFRESH_COOKIE_NAME, token, refreshCookieOptions(secure, ttlDays));
 }
+
+/** Same attributes as when set (except expiry), or the browser keeps the cookie. */
+export function clearRefreshCookie(res: Response, secure: boolean): void {
+  res.clearCookie(REFRESH_COOKIE_NAME, { httpOnly: true, secure, sameSite: "strict", path: REFRESH_COOKIE_PATH });
+}
+
+/** Exactly what generateOpaqueToken produces: 32 bytes as base64url. */
+const REFRESH_TOKEN_FORMAT = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Reads the refresh token from a raw Cookie header without a parser dependency.
+ * Returns null when it is missing, malformed, or present more than once
+ * (a duplicate can be a cookie-tossing attempt from a sibling subdomain).
+ */
+export function readRefreshCookie(header: string | undefined): string | null {
+  if (!header || header.length > 8192) return null;
+  let found: string | null = null;
+  let count = 0;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() !== REFRESH_COOKIE_NAME) continue;
+    count++;
+    found = part.slice(eq + 1).trim();
+  }
+  if (count !== 1 || found === null || !REFRESH_TOKEN_FORMAT.test(found)) return null;
+  return found;
+}

@@ -37,6 +37,12 @@ export const loginSchema = z
   })
   .strict();
 
+/**
+ * Refresh and logout take no body: the session comes only from the cookie.
+ * No body, or `{}`, is accepted; anything else (a client-chosen userId, familyId or token) is a 400.
+ */
+export const emptyBodySchema = z.object({}).strict().optional();
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 

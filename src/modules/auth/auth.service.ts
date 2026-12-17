@@ -23,12 +23,33 @@ export interface AuthDb {
       data: { lockedUntil: Date; failedLoginCount: number };
     }): Promise<{ count: number }>;
   };
-  refreshToken: {
-    create(args: {
-      data: { tokenHash: string; familyId: string; userId: string; expiresAt: Date };
-      select: { id: true };
-    }): Promise<{ id: string }>;
-  };
+  refreshToken: RefreshTokenDb;
+  /** Interactive transaction: every refresh-token step of a rotation runs inside one. */
+  $transaction<R>(fn: (tx: { refreshToken: RefreshTokenDb }) => Promise<R>): Promise<R>;
+}
+
+export interface RefreshTokenRow {
+  id: string;
+  familyId: string;
+  userId: string;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  replacedById: string | null;
+}
+
+const ROW_SELECT = { id: true, familyId: true, userId: true, expiresAt: true, revokedAt: true, replacedById: true } as const;
+
+export interface RefreshTokenDb {
+  findUnique(args: { where: { tokenHash: string }; select: typeof ROW_SELECT }): Promise<RefreshTokenRow | null>;
+  create(args: {
+    data: { tokenHash: string; familyId: string; userId: string; expiresAt: Date };
+    select: { id: true };
+  }): Promise<{ id: string }>;
+  update(args: { where: { id: string }; data: { replacedById: string }; select: { id: true } }): Promise<{ id: string }>;
+  updateMany(args: {
+    where: { id: string; revokedAt: null; replacedById: null } | { familyId: string; revokedAt: null };
+    data: { revokedAt: Date };
+  }): Promise<{ count: number }>;
 }
 
 export interface RequestContext {
@@ -55,11 +76,24 @@ export type LoginResult =
   | { ok: true; accessToken: string; expiresIn: number; refreshToken: string }
   | { ok: false };
 
+/** Same shape as a login: a new access token and a new refresh token in the same family. */
+export type RefreshResult = LoginResult;
+
 export interface AuthService {
   /** Always resolves the same way for new and already-registered emails. */
   register(email: string, password: string, ctx: RequestContext): Promise<void>;
   login(email: string, password: string, ctx: RequestContext): Promise<LoginResult>;
+  /** Unknown, expired, revoked and reused tokens all give { ok: false }. */
+  refresh(rawToken: string, ctx: RequestContext): Promise<RefreshResult>;
+  /** Revokes the token's whole family. Never fails for a missing or unknown token. */
+  logout(rawToken: string | null, ctx: RequestContext): Promise<void>;
 }
+
+/** What happened inside the rotation transaction (internal; callers only see ok or not). */
+type Rotation =
+  | { kind: "rotated"; userId: string; refreshToken: string }
+  | { kind: "reuse"; userId: string; revoked: number; reason: "already_used" | "lost_race" }
+  | { kind: "invalid" };
 
 function isUniqueViolation(err: unknown): boolean {
   return typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === "P2002";
@@ -71,6 +105,42 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
   const now = deps.now ?? (() => new Date());
   const { db, audit } = deps;
   const FAIL: LoginResult = { ok: false };
+  const refreshExpiry = (from: Date) => new Date(from.getTime() + deps.refreshTtlDays * 24 * 60 * 60 * 1000);
+
+  async function rotate(rawToken: string): Promise<Rotation> {
+    const at = now();
+    return db.$transaction(async (tx) => {
+      const row = await tx.refreshToken.findUnique({ where: { tokenHash: sha256Hex(rawToken) }, select: ROW_SELECT });
+      if (!row) return { kind: "invalid" };
+
+      const revokeFamily = async () =>
+        (await tx.refreshToken.updateMany({ where: { familyId: row.familyId, revokedAt: null }, data: { revokedAt: at } })).count;
+
+      // A token that was already rotated or revoked is being replayed: assume theft, kill the family.
+      if (row.revokedAt !== null || row.replacedById !== null) {
+        return { kind: "reuse", userId: row.userId, revoked: await revokeFamily(), reason: "already_used" };
+      }
+      if (row.expiresAt <= at) return { kind: "invalid" };
+
+      // Atomic claim. In Postgres a second concurrent UPDATE on this row waits for the first
+      // transaction, then re-checks the WHERE and matches 0 rows: only one request can win.
+      const { count } = await tx.refreshToken.updateMany({
+        where: { id: row.id, revokedAt: null, replacedById: null },
+        data: { revokedAt: at },
+      });
+      if (count !== 1) {
+        return { kind: "reuse", userId: row.userId, revoked: await revokeFamily(), reason: "lost_race" };
+      }
+
+      const refreshToken = generateOpaqueToken();
+      const child = await tx.refreshToken.create({
+        data: { tokenHash: sha256Hex(refreshToken), familyId: row.familyId, userId: row.userId, expiresAt: refreshExpiry(at) },
+        select: { id: true },
+      });
+      await tx.refreshToken.update({ where: { id: row.id }, data: { replacedById: child.id }, select: { id: true } });
+      return { kind: "rotated", userId: row.userId, refreshToken };
+    });
+  }
 
   return {
     async register(email, password, ctx) {
@@ -145,13 +215,43 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
           tokenHash: sha256Hex(refreshToken), // the raw token is never stored
           familyId: randomUUID(),
           userId: user.id,
-          expiresAt: new Date(at.getTime() + deps.refreshTtlDays * 24 * 60 * 60 * 1000),
+          expiresAt: refreshExpiry(at),
         },
         select: { id: true },
       });
       const accessToken = await deps.tokens.sign(user.id);
       await audit.record({ event: AuditEvent.LOGIN_SUCCESS, userId: user.id, ...ctx, metadata: { method: "password" } });
       return { ok: true, accessToken, expiresIn: ACCESS_TOKEN_TTL_SECONDS, refreshToken };
+    },
+
+    async refresh(rawToken, ctx) {
+      const result = await rotate(rawToken);
+      // Audit after the transaction commits, so a revoked family stays revoked even if auditing fails.
+      if (result.kind === "reuse") {
+        await audit.record({
+          event: AuditEvent.REFRESH_TOKEN_REUSE,
+          userId: result.userId,
+          ...ctx,
+          metadata: { reason: result.reason, revokedCount: result.revoked },
+        });
+        return FAIL;
+      }
+      if (result.kind === "invalid") return FAIL;
+      const accessToken = await deps.tokens.sign(result.userId);
+      await audit.record({ event: AuditEvent.TOKEN_REFRESH, userId: result.userId, ...ctx, metadata: { result: "rotated" } });
+      return { ok: true, accessToken, expiresIn: ACCESS_TOKEN_TTL_SECONDS, refreshToken: result.refreshToken };
+    },
+
+    async logout(rawToken, ctx) {
+      if (!rawToken) return;
+      const row = await db.refreshToken.findUnique({ where: { tokenHash: sha256Hex(rawToken) }, select: ROW_SELECT });
+      if (!row) return;
+      // The whole family, so no rotated descendant of this session survives the logout.
+      const { count } = await db.refreshToken.updateMany({
+        where: { familyId: row.familyId, revokedAt: null },
+        data: { revokedAt: now() },
+      });
+      await audit.record({ event: AuditEvent.LOGOUT, userId: row.userId, ...ctx, metadata: { revokedCount: count } });
     },
   };
 }

@@ -1,12 +1,14 @@
 import { Router, type Request, type Response } from "express";
 import type { Env } from "../../config/env.js";
 import { emailRateLimit, routeIpRateLimit } from "../../middleware/rateLimit.js";
-import { setRefreshCookie } from "../../lib/tokens.js";
-import { loginSchema, publicIssues, registerSchema } from "./auth.schemas.js";
+import { requireAllowedOrigin } from "../../middleware/requireOrigin.js";
+import { clearRefreshCookie, readRefreshCookie, setRefreshCookie } from "../../lib/tokens.js";
+import { emptyBodySchema, loginSchema, publicIssues, registerSchema } from "./auth.schemas.js";
 import type { AuthService, RequestContext } from "./auth.service.js";
 
 export const REGISTER_RESPONSE = { message: "Registration received" } as const;
 export const LOGIN_FAILED_RESPONSE = { error: "Invalid email or password" } as const;
+export const REFRESH_FAILED_RESPONSE = { error: "Invalid session" } as const;
 
 function context(req: Request): RequestContext {
   return { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
@@ -52,6 +54,32 @@ export function createAuthRouter(auth: AuthService, env: Env): Router {
       res.status(200).json({ accessToken: result.accessToken, tokenType: "Bearer", expiresIn: result.expiresIn });
     },
   );
+
+  const originCheck = requireAllowedOrigin(env.CORS_ORIGINS);
+
+  router.post("/refresh", routeIpRateLimit(w, env.AUTH_RATE_LIMIT_IP_MAX), originCheck, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!emptyBodySchema.safeParse(req.body).success) return badRequest(res, []);
+    const raw = readRefreshCookie(req.get("cookie"));
+    const result = raw ? await auth.refresh(raw, context(req)) : { ok: false as const };
+    if (!result.ok) {
+      // Missing, malformed, unknown, expired, revoked and reused all look the same.
+      clearRefreshCookie(res, env.COOKIE_SECURE);
+      res.status(401).json(REFRESH_FAILED_RESPONSE);
+      return;
+    }
+    setRefreshCookie(res, result.refreshToken, env.COOKIE_SECURE, env.REFRESH_TOKEN_TTL_DAYS);
+    res.status(200).json({ accessToken: result.accessToken, tokenType: "Bearer", expiresIn: result.expiresIn });
+  });
+
+  router.post("/logout", routeIpRateLimit(w, env.AUTH_RATE_LIMIT_IP_MAX), originCheck, async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!emptyBodySchema.safeParse(req.body).success) return badRequest(res, []);
+    await auth.logout(readRefreshCookie(req.get("cookie")), context(req));
+    // Idempotent: the same 204 whether the session existed, was already gone, or never sent.
+    clearRefreshCookie(res, env.COOKIE_SECURE);
+    res.status(204).end();
+  });
 
   return router;
 }

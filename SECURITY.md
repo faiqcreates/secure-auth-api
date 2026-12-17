@@ -15,6 +15,14 @@ Threats, mitigations and known limits. Updated each build step.
 | JWT forgery or confusion | HS256 pinned (`none`, HS512 and RS256 are rejected); iss, aud, exp, sub (UUID) and jti required; 10-min TTL; claims are sub/iat/exp/jti only | `src/lib/jwt.ts` |
 | Refresh token theft (XSS, DB leak) | 32 random bytes in an HttpOnly, SameSite=Strict cookie scoped to `Path=/api/v1/auth`; the DB stores only its SHA-256; `Cache-Control: no-store` on login | `src/lib/tokens.ts` |
 | Mass assignment, injection, prototype pollution | Zod `.strict()` on every body; role and id are never read from input; Prisma only; errors never echo input or unknown key names | `auth.schemas.ts` |
+| Stolen refresh token replayed | Rotated on every use. A used or revoked token presented again revokes the whole family and writes a `REFRESH_TOKEN_REUSE` audit event. Unknown, expired, revoked and reused tokens all get the same 401, and the cookie is cleared | `auth.service.ts` (`refresh`) |
+| Refresh race (two requests, one token) | The rotation runs in one interactive transaction with a conditional claim (`UPDATE … WHERE revokedAt IS NULL AND replacedById IS NULL`). Postgres makes a concurrent claim wait, then match 0 rows, so only one can win, and the loser is treated as reuse | `auth.service.ts` (`rotate`) |
+| CSRF on cookie routes | SameSite=Strict, plus an exact Origin allowlist check on `/auth/refresh` and `/auth/logout` (a missing or `null` Origin is refused) before the cookie is read | `src/middleware/requireOrigin.ts` |
+| Cookie tossing / malformed cookie | The cookie is parsed by hand: exactly one `refresh_token`, exactly 43 base64url chars, or it is treated as missing (no DB lookup) | `src/lib/tokens.ts` (`readRefreshCookie`) |
+| Session not ended on logout | Logout revokes the whole family and clears the cookie. It is idempotent: always 204 | `auth.service.ts` (`logout`) |
+| Refresh/logout flooding | Per-route per-IP limiters, on top of the global limit | `auth.routes.ts` |
+| Forged, expired or stale access token | `authenticate` requires `Bearer <jwt>` (max 2 KB), verifies it with the pinned algorithm, iss, aud and exp, then reloads the user. A token issued before `passwordChangedAt`, or for a deleted user, is refused. Every failure gives the same 401 + `WWW-Authenticate: Bearer`. The role comes from the DB, never from the token | `src/middleware/authenticate.ts` |
+| Data leak from /me | Explicit Prisma `select` allowlist (id, email, role, emailVerifiedAt, createdAt), and the object is rebuilt before it is returned. The id comes only from the verified token | `src/modules/users/` |
 | Secrets in logs or audit | pino redaction; audit metadata drops sensitive keys and secret-looking values; emails are never written to the audit log | `logger.ts`, `audit.service.ts` |
 
 ## Configuration notes
@@ -27,5 +35,9 @@ Threats, mitigations and known limits. Updated each build step.
 - **Timing equality is about argon2 work, not the whole request.** Every login path runs exactly one argon2 verify, and every register runs one hash (tests check this with spies). Small differences such as DB writes on failure remain. The rate limiters are the main defense against statistical timing attacks.
 - **Lockout can be abused for denial of service:** an attacker who knows an email can keep the account locked. This is bounded by the fixed lock length and by the per-email rate limit.
 - **Rate limit counters are in memory and per process.** Multiple instances need a shared store such as Redis.
-- **Access token revocation** (passwordChangedAt check) has a helper (`issuedBeforePasswordChange`), but it is enforced only once the auth middleware lands in step 4. It compares whole seconds, so a token issued in the same second as a password change is still accepted.
-- The refresh token is issued at login, but the endpoints for rotation, reuse detection and logout arrive in step 4.
+- **The passwordChangedAt check uses whole seconds** (JWT `iat` granularity), so a token issued in the same second as a password change is still accepted. An access token otherwise stays valid until it expires (10 min max); logout does not revoke it.
+- **No absolute maximum session age.** Each rotation gives the new refresh token a fresh `REFRESH_TOKEN_TTL_DAYS` expiry, so a client that keeps refreshing can extend one session indefinitely. A fix would store the family's start time and refuse rotation past a hard cap.
+- **Expired and revoked refresh token rows are not cleaned up yet.** They stay in the table (they still serve reuse detection). A scheduled job deleting rows long past `expiresAt` is needed.
+- **A lost refresh race counts as reuse.** Two parallel refreshes with the same cookie (e.g. two browser tabs) revoke the whole family and log the user out. This is deliberate (strict mode). Clients must serialize refresh calls, for example with a single in-flight refresh promise or a cross-tab lock.
+- **Cookie routes reject requests without an Origin header.** `/auth/refresh` and `/auth/logout` are meant for browsers. Non-browser clients (mobile, CLI, server-to-server) cannot use them as-is and would need a different flow (e.g. a separate token endpoint designed for that client type).
+- **A refresh family is not revoked on password change yet.** That arrives with change and reset password in step 5.
