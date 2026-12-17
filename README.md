@@ -110,7 +110,7 @@ npm run typecheck && npm test
 ```
 
 - **413 tests run with no database.** Services run against in-memory fakes, and routes are tested end to end through Supertest. They include malicious input on every route: role and id injection, `$ne` operators, arrays, SQL-ish strings, CRLF, `__proto__`, oversized bodies. They also cover the rate limits, the security headers, CORS, broken access control (USER → admin routes, user A → user B's data), and checks that logs and audit rows hold no secrets.
-- **16 tests are skipped unless `TEST_DATABASE_URL` is set** to a separate Neon test branch: `auth.int` (4), `sessions.int` (4), `account.int` (5) and `admin.int` (3). They check real Postgres behaviour: refresh and reset races, hashed token rows, and audit rows. Run them with `npx vitest run --no-file-parallelism tests/*.int.test.ts`.
+- **16 tests are skipped unless `TEST_DATABASE_URL` is set** to a separate Neon test branch: `auth.int` (4), `sessions.int` (4), `account.int` (5) and `admin.int` (3). They check real Postgres behaviour: refresh and reset races, hashed token rows, and audit rows. Run them with `npm test -- --no-file-parallelism .int.test` (one file at a time, because the step 3–5 files share a cleanup domain).
 - CI (GitHub Actions) runs typecheck, the tests and `npm audit --audit-level=high` on every push and pull request. Dependabot checks npm and Actions weekly.
 
 ## Tech choices
