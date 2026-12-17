@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import argon2 from "argon2";
 import { describe, expect, it, vi } from "vitest";
 import { assertSeedAllowed, loadSeedEnv, seedAdmin, SeedRefusedError, type SeedDb } from "../prisma/seed-lib.js";
+import { createFakeAudit } from "./fakes.js";
 import { TEST_DB_URL } from "./helpers.js";
 
 const GOOD = {
@@ -69,7 +70,7 @@ describe("seed config validation", () => {
 
 describe("seedAdmin", () => {
   type U = SeedDb["user"];
-  function fakeDb(existing: { id: string } | null) {
+  function fakeDb(existing: { id: string; role: "USER" | "ADMIN" } | null) {
     const db = {
       user: {
         findUnique: vi.fn<U["findUnique"]>(async () => existing),
@@ -93,9 +94,35 @@ describe("seedAdmin", () => {
   });
 
   it("is idempotent and never overwrites an existing password", async () => {
-    const db = fakeDb({ id: "existing-id" });
+    const db = fakeDb({ id: "existing-id", role: "USER" });
     expect(await seedAdmin(db, env)).toEqual({ created: false });
     expect(db.user.create).not.toHaveBeenCalled();
     expect(db.user.update).toHaveBeenCalledWith({ where: { id: "existing-id" }, data: { role: "ADMIN" }, select: { id: true } });
+  });
+
+  it("audits every ADMIN grant with ROLE_CHANGED, without the email or password", async () => {
+    const created = createFakeAudit();
+    await seedAdmin(fakeDb(null), env, created.audit);
+    expect(created.entries).toEqual([
+      { event: "ROLE_CHANGED", userId: "new", metadata: { from: null, to: "ADMIN", source: "seed" } },
+    ]);
+
+    const promoted = createFakeAudit();
+    await seedAdmin(fakeDb({ id: "existing-id", role: "USER" }), env, promoted.audit);
+    expect(promoted.entries).toEqual([
+      { event: "ROLE_CHANGED", userId: "existing-id", metadata: { from: "USER", to: "ADMIN", source: "seed" } },
+    ]);
+
+    const json = JSON.stringify([created.entries, promoted.entries]);
+    expect(json).not.toContain("admin@example.com");
+    expect(json).not.toContain(GOOD.SEED_ADMIN_PASSWORD);
+  });
+
+  it("a re-run on an existing ADMIN changes nothing and writes no audit row", async () => {
+    const db = fakeDb({ id: "existing-id", role: "ADMIN" });
+    const { audit, entries } = createFakeAudit();
+    expect(await seedAdmin(db, env, audit)).toEqual({ created: false });
+    expect(db.user.update).not.toHaveBeenCalled();
+    expect(entries).toEqual([]);
   });
 });
