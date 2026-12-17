@@ -38,6 +38,8 @@ describe.skipIf(!TEST_DB)("sessions against a real database", () => {
   async function login(name: string): Promise<{ userId: string; cookie: string; access: string }> {
     const e = email(name);
     await request(app).post("/api/v1/auth/register").send({ email: e, password: GOOD_PW });
+    // Since step 5 only verified accounts can log in (the verify flow itself is in account.int.test.ts).
+    await prisma.user.update({ where: { email: e }, data: { emailVerifiedAt: new Date() } });
     const res = await request(app).post("/api/v1/auth/login").send({ email: e, password: GOOD_PW });
     const cookie = readRefreshCookie((res.headers["set-cookie"] as unknown as string[])[0]!.split(";")[0])!;
     const user = await prisma.user.findUniqueOrThrow({ where: { email: e }, select: { id: true } });

@@ -71,8 +71,24 @@ describe("env validation", () => {
   });
 
   it("accepts a TLS DATABASE_URL in production", () => {
-    const env = loadEnv({ NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@h.neon.tech/db?sslmode=require" });
+    const env = loadEnv({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://u:p@h.neon.tech/db?sslmode=require",
+      APP_BASE_URL: "https://app.example",
+    });
     expect(env.DATABASE_URL).toContain("sslmode=require");
+  });
+
+  it("APP_BASE_URL: an origin only, https in production, localhost default otherwise", () => {
+    expect(loadEnv({}).APP_BASE_URL).toBe("http://localhost:5173");
+    expect(loadEnv({}).MAIL_RATE_LIMIT_EMAIL_MAX).toBe(3);
+    const prod = { NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@h/db?sslmode=require" };
+    expect(() => loadEnv(prod)).toThrow(/APP_BASE_URL/); // the http default is refused in production
+    expect(() => loadEnv({ ...prod, APP_BASE_URL: "http://app.example" })).toThrow(/APP_BASE_URL/);
+    for (const bad of ["https://app.example/path", "javascript:alert(1)", "https://evil.example#x", "*"]) {
+      expect(() => loadEnv({ APP_BASE_URL: bad })).toThrow(EnvError);
+    }
+    expect(() => loadEnv({ MAIL_RATE_LIMIT_EMAIL_MAX: "0" })).toThrow(EnvError);
   });
 
   it("never echoes the database password in errors", () => {

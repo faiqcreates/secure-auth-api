@@ -35,3 +35,11 @@ export function emailRateLimitKey(req: Request): string {
 export function emailRateLimit(windowMs: number, limit: number) {
   return rateLimit({ ...COMMON, windowMs, limit, keyGenerator: emailRateLimitKey });
 }
+
+/**
+ * Per-user limiter for authenticated routes. Must run AFTER authenticate: the key is the
+ * user id from the verified token, never from client input.
+ */
+export function userRateLimit(windowMs: number, limit: number) {
+  return rateLimit({ ...COMMON, windowMs, limit, keyGenerator: (req) => `user:${req.auth?.userId ?? "none"}` });
+}

@@ -6,7 +6,7 @@
 | 2 | Data layer (Prisma, migration, seed, audit) | ✅ Code done, migration pending (run by owner) |
 | 3 | Register + login | ✅ Code done, DB integration tests pending (run by owner) |
 | 4 | Sessions (refresh rotation, logout, /me) | ✅ Code done, DB integration tests pending (run by owner) |
-| 5 | Account flows (verify, forgot/reset, change password) | — |
+| 5 | Account flows (verify, forgot/reset, change password) | ✅ Code done, DB integration tests pending (run by owner) |
 | 6 | RBAC, hardening, security tests, README, SECURITY.md | — |
 
 ## Step 1: Scaffold + CI (done, branch `feat/step-1-scaffold`)
@@ -83,3 +83,65 @@
 **Pending (owner):** run `tests/sessions.int.test.ts` (real 5-way refresh race, reuse, logout, passwordChangedAt) and `tests/auth.int.test.ts` against the Neon test branch.
 
 **Known limits:** see SECURITY.md (no absolute max session age, no cleanup of old token rows, a lost race counts as reuse, cookie routes need Origin, the access token lives up to 10 min after logout, families not yet revoked on password change).
+
+## Step 5: Account flows (code done, branch `feat/step-5-account-flows`)
+**Packages:** none added. **Schema:** no change and no migration (the `VerificationToken` model, `TokenPurpose` and every audit event already existed from step 2).
+
+**Built**
+- `src/lib/mailer.ts`:
+  - A `Mailer` interface and `createMockMailer`. It prints to the console in development (recipient masked, link in full, outside pino), does nothing in test, and throws in production, so `server.ts` exits 1.
+  - `createBackground`: starts each task on `setImmediate`, after the response. Errors are logged by name and code only.
+- `src/modules/account/`:
+  - **Schemas:** `.strict()`. Tokens must be exactly 43 base64url chars. New passwords use the shared policy. Errors never echo input.
+  - **Service, tokens:** stored as SHA-256, single use through an atomic conditional `updateMany` inside a transaction. Fixed expiry: 24 h for verification, 30 min for reset. Issuing a token voids older ones of the same purpose.
+  - **Service, flows:**
+    - `verifyEmail`
+    - `resendVerification` and `requestPasswordReset`: return at once and do all work in the background.
+    - `resetPassword`: pre-checks the token before hashing, then in one transaction sets the hash and `passwordChangedAt`, clears the lockout, marks the email verified, voids every other reset token and revokes every refresh family.
+    - `changePassword`: checks the current password, keeps only the family of a live, unrotated refresh cookie of the same user (otherwise revokes all), voids reset tokens, and returns a fresh access token.
+  - **Routes:** verify-email, resend-verification, forgot-password, reset-password and change-password.
+    - Every route has its own per-IP limiter and sends `no-store`.
+    - The mail routes add a per-email limiter (`MAIL_RATE_LIMIT_EMAIL_MAX`).
+    - change-password runs Origin check → authenticate → a per-user limiter. Reset clears the cookie, and so does a change that kept no session.
+- `auth.service.ts`: login refuses unverified accounts with the same 401, after the same single argon2 verify, without counting a failure. Register calls `onRegistered` (background mail) for new accounts only. The seed admin was already created pre-verified.
+- `src/lib/jwt.ts`: access tokens carry a signed `iat_ms` (it must fall inside the `iat` second). `issuedBeforePasswordChange` now compares in milliseconds, which closes the step 4 same-second gap. Tokens without `iat_ms` count as issued at the start of their second.
+- `src/middleware/rateLimit.ts`: `userRateLimit` (keyed on the authenticated user id).
+- `env.ts` + `.env.example`: `MAIL_RATE_LIMIT_EMAIL_MAX` (default 3) and `APP_BASE_URL` (an origin only, https in production).
+- README (endpoints, how to verify an account in development from the console link), SECURITY.md (new threats, mock-mailer limit, other limits).
+
+**Tests (334 passing, 13 DB tests skipped without TEST_DATABASE_URL):**
+- **Verification and login:**
+  - Register mails a 24 h link with the token in the `#fragment` and stores only the hash. A duplicate sends nothing.
+  - Verify works once. Reused, expired, tampered, unknown and wrong-purpose tokens fail. Concurrent verify has one winner.
+  - Resend voids the old link, and sends nothing for unknown or verified emails.
+  - Unverified login is identical to wrong-password and unknown-email login (same body, one verify, no lockout count).
+- **Forgot password:**
+  - Does no DB work before returning.
+  - Known and unknown emails get the same status, body and header names; only the known one gets mail.
+  - A new request voids the old link, and mail failures are contained.
+- **Reset:**
+  - New hash and lockout cleared; all sessions and old access tokens refused; old password refused, new one accepted.
+  - Single use, and other outstanding reset tokens are voided. Expired, tampered and unknown tokens fail without an argon2 hash.
+  - A token issued 1 ms before the reset is refused and one issued 1 ms after is accepted (same second).
+  - Concurrent resets have one winner. The policy is enforced without burning the token.
+- **Change:**
+  - The fresh token works and the old one fails. The current session is kept and the others revoked.
+  - No cookie, an unknown cookie, another user's cookie or a rotated cookie revokes everything.
+  - A wrong current password changes nothing. An outstanding reset link is voided.
+  - Missing or bad bearer → 401. Foreign, look-alike, `null` or missing Origin → 403.
+- **Malicious input:** wrong-length, padded, CRLF, SQL-ish, array, number and `$ne` tokens; `userId`, `email` and `role` injection; `__proto__`; array bodies; CRLF/Bcc header injection in email; oversize email.
+- **Rate limits:** per-IP 429 on every new route; per-email 429 for existing and unknown emails across case and spacing variants; per-user 429 on change-password.
+- **No secrets:** logs and audit never hold passwords, tokens or emails.
+- **Mailer:** production refusal, including a real `server.ts` subprocess that exits 1; dev output; masking; background errors logged without their message.
+- **JWT:** `iat_ms` round-trip and rejection of mismatched values.
+- **Env:** new keys.
+
+**Pending (owner):** run `tests/account.int.test.ts` (real hashed tokens, voiding, reset revoking every session, a real 3-way reset race, change keeping one family, audit rows without secrets), plus the step 3/4 integration tests, against the Neon test branch.
+
+**Known limits:** see SECURITY.md:
+- The mock mailer: a real provider is needed before production, and the server will not start in production without one.
+- Background mail is in-process (lost on restart).
+- Two concurrent token requests can leave two valid links.
+- No "password changed" notice email.
+- Old token rows are not cleaned up.
+- The ms-precision check needs synced clocks across instances.

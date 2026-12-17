@@ -70,6 +70,12 @@ describe.skipIf(!TEST_DB)("auth flows against a real database", () => {
   it("login stores only the SHA-256 of the refresh cookie", async () => {
     const e = email("login");
     await request(app).post("/api/v1/auth/register").send({ email: e, password: GOOD_PW });
+    // Unverified: the same generic 401 as a wrong password.
+    const blocked = await request(app).post("/api/v1/auth/login").send({ email: e, password: GOOD_PW });
+    expect(blocked.status).toBe(401);
+    expect(blocked.body).toEqual({ error: "Invalid email or password" });
+    expect(blocked.headers["set-cookie"]).toBeUndefined();
+    await prisma.user.update({ where: { email: e }, data: { emailVerifiedAt: new Date() } });
     const res = await request(app).post("/api/v1/auth/login").send({ email: e, password: GOOD_PW });
     expect(res.status).toBe(200);
     const raw = (res.headers["set-cookie"] as unknown as string[])[0]!.split(";")[0]!.split("=")[1]!;

@@ -25,13 +25,13 @@ function forged(overrides: { alg?: string; iss?: string; aud?: string; exp?: num
 }
 
 describe("access tokens", () => {
-  it("round-trips a valid token with only sub, iss, aud, iat, exp and jti", async () => {
+  it("round-trips a valid token with only sub, iss, aud, iat, iat_ms, exp and jti", async () => {
     const token = await svc.sign(USER_ID);
     const claims = await svc.verify(token);
     expect(claims.sub).toBe(USER_ID);
     expect(claims.exp - claims.iat).toBe(600);
     const payload = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString());
-    expect(Object.keys(payload).sort()).toEqual(["aud", "exp", "iat", "iss", "jti", "sub"]);
+    expect(Object.keys(payload).sort()).toEqual(["aud", "exp", "iat", "iat_ms", "iss", "jti", "sub"]);
   });
 
   it('rejects alg "none"', async () => {
@@ -83,14 +83,50 @@ describe("access tokens", () => {
   });
 });
 
-describe("issuedBeforePasswordChange", () => {
+describe("issuedBeforePasswordChange (millisecond precision)", () => {
   const changed = new Date("2026-12-17T10:00:00.500Z");
-  const changedS = Math.floor(changed.getTime() / 1000);
-  it("rejects a token issued before the password change", () => {
-    expect(issuedBeforePasswordChange(changedS - 1, changed)).toBe(true);
+  const at = changed.getTime();
+  it("rejects a token issued before the change, even earlier in the same second", () => {
+    expect(issuedBeforePasswordChange(at - 1000, changed)).toBe(true);
+    expect(issuedBeforePasswordChange(at - 1, changed)).toBe(true);
   });
-  it("accepts tokens issued in the same second or later", () => {
-    expect(issuedBeforePasswordChange(changedS, changed)).toBe(false);
-    expect(issuedBeforePasswordChange(changedS + 60, changed)).toBe(false);
+  it("accepts tokens issued at or after the change, even in the same second", () => {
+    expect(issuedBeforePasswordChange(at, changed)).toBe(false);
+    expect(issuedBeforePasswordChange(at + 1, changed)).toBe(false);
+  });
+});
+
+describe("iat_ms claim", () => {
+  const forge = (claims: Record<string, unknown>, iat: number) =>
+    new SignJWT(claims)
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setSubject(USER_ID)
+      .setIssuer(CONFIG.issuer)
+      .setAudience(CONFIG.audience)
+      .setJti("j")
+      .setIssuedAt(iat)
+      .setExpirationTime(iat + 600)
+      .sign(KEY);
+
+  it("sign() sets iat_ms inside the iat second, and verify() returns it", async () => {
+    const before = Date.now();
+    const c = await svc.verify(await svc.sign(USER_ID));
+    expect(c.issuedAtMs).toBeGreaterThanOrEqual(before);
+    expect(Math.floor(c.issuedAtMs / 1000)).toBe(c.iat);
+  });
+
+  it("a token without iat_ms counts as issued at the start of its iat second", async () => {
+    const iat = Math.floor(Date.now() / 1000);
+    expect((await svc.verify(await forge({}, iat))).issuedAtMs).toBe(iat * 1000);
+  });
+
+  it.each([
+    ["later than its iat second", (iat: number) => (iat + 5) * 1000],
+    ["earlier than its iat second", (iat: number) => iat * 1000 - 1],
+    ["a string", () => "9999999999999"],
+    ["a fraction", (iat: number) => iat * 1000 + 0.5],
+  ])("rejects an iat_ms %s", async (_n, value) => {
+    const iat = Math.floor(Date.now() / 1000);
+    await expect(svc.verify(await forge({ iat_ms: value(iat) }, iat))).rejects.toBeInstanceOf(InvalidTokenError);
   });
 });

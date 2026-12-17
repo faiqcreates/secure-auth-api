@@ -2,6 +2,8 @@ import { createApp } from "./app.js";
 import { EnvError, loadEnv } from "./config/env.js";
 import { createAccessTokenService } from "./lib/jwt.js";
 import { createLogger } from "./lib/logger.js";
+import { createBackground, createMockMailer, MailerConfigError } from "./lib/mailer.js";
+import { createAccountService } from "./modules/account/account.service.js";
 import { createDummyHash } from "./lib/password.js";
 import { createPrismaClient } from "./lib/prisma.js";
 import { createAuditService } from "./modules/audit/audit.service.js";
@@ -19,14 +21,35 @@ try {
 }
 
 const logger = createLogger(env.LOG_LEVEL);
+
+let mailer;
+try {
+  mailer = createMockMailer(env.NODE_ENV);
+} catch (err) {
+  // Refuse to start: a production server must never run on the mock mailer.
+  console.error(err instanceof MailerConfigError ? err.message : "Failed to configure the mailer");
+  process.exit(1);
+}
+
 const prisma = createPrismaClient(env.DATABASE_URL);
+const audit = createAuditService(prisma, logger);
 
 const tokens = createAccessTokenService({ secret: env.JWT_SECRET, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE });
 
+const accountService = createAccountService({
+  db: prisma,
+  audit,
+  tokens,
+  mailer,
+  background: createBackground(logger),
+  appBaseUrl: env.APP_BASE_URL,
+});
+
 const authService = createAuthService({
   db: prisma,
-  audit: createAuditService(prisma, logger),
+  audit,
   tokens,
+  onRegistered: (user, ctx) => accountService.sendVerification(user, ctx),
   // Once, at startup, with the same argon2id parameters as every real hash.
   dummyHash: await createDummyHash(),
   lockoutThreshold: env.LOCKOUT_THRESHOLD,
@@ -38,6 +61,7 @@ const app = createApp(env, logger, {
   authService,
   authenticate: createAuthenticate(tokens, prisma),
   usersService: createUsersService(prisma),
+  accountService,
 });
 
 const server = app.listen(env.PORT, () => {

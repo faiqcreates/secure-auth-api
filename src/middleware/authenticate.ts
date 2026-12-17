@@ -58,7 +58,7 @@ export function createAuthenticate(tokens: AccessTokenService, db: AuthenticateD
       where: { id: claims.sub },
       select: { id: true, role: true, passwordChangedAt: true },
     });
-    if (!user || issuedBeforePasswordChange(claims.iat, user.passwordChangedAt)) return deny();
+    if (!user || issuedBeforePasswordChange(claims.issuedAtMs, user.passwordChangedAt)) return deny();
 
     req.auth = { userId: user.id, role: user.role };
     next();
