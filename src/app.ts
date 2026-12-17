@@ -6,6 +6,8 @@ import type { Logger } from "pino";
 import type { Env } from "./config/env.js";
 import { globalRateLimit } from "./middleware/rateLimit.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
+import { createAccountRouter } from "./modules/account/account.routes.js";
+import type { AccountService } from "./modules/account/account.service.js";
 import { createAuthRouter } from "./modules/auth/auth.routes.js";
 import type { AuthService } from "./modules/auth/auth.service.js";
 import { createUsersRouter } from "./modules/users/users.routes.js";
@@ -20,6 +22,8 @@ export interface AppDeps {
   /** Both are needed to mount /users; built with createAuthenticate and createUsersService. */
   authenticate?: RequestHandler;
   usersService?: UsersService;
+  /** Mounts the account flows under /auth; needs authenticate too (for change-password). */
+  accountService?: AccountService;
 }
 
 export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express {
@@ -52,6 +56,7 @@ export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express
     res.json({ status: "ok" });
   });
   if (deps.authService) api.use("/auth", createAuthRouter(deps.authService, env));
+  if (deps.accountService && deps.authenticate) api.use("/auth", createAccountRouter(deps.accountService, env, deps.authenticate));
   if (deps.authenticate && deps.usersService) api.use("/users", createUsersRouter(deps.usersService, deps.authenticate));
   app.use(API_PREFIX, api);
 

@@ -52,6 +52,14 @@ const envSchema = z
     AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
     AUTH_RATE_LIMIT_IP_MAX: z.coerce.number().int().min(1).default(20),
     AUTH_RATE_LIMIT_EMAIL_MAX: z.coerce.number().int().min(1).default(10),
+    // Routes that send mail (forgot-password, resend-verification): a tighter per-email cap, so
+    // nobody can flood a victim's inbox. Applied to every email, existing or not.
+    MAIL_RATE_LIMIT_EMAIL_MAX: z.coerce.number().int().min(1).max(20).default(3),
+    // Front-end origin used to build the links in emails (the token goes in the #fragment).
+    APP_BASE_URL: z
+      .string()
+      .regex(/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i, "must be an origin like https://app.example.com")
+      .default("http://localhost:5173"),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && !/[?&]sslmode=(require|verify-ca|verify-full)\b/.test(env.DATABASE_URL)) {
@@ -59,6 +67,9 @@ const envSchema = z
     }
     if (env.NODE_ENV === "production" && !env.COOKIE_SECURE) {
       ctx.addIssue({ code: "custom", path: ["COOKIE_SECURE"], message: "must be true in production" });
+    }
+    if (env.NODE_ENV === "production" && !env.APP_BASE_URL.startsWith("https://")) {
+      ctx.addIssue({ code: "custom", path: ["APP_BASE_URL"], message: "must use https in production" });
     }
     if (env.NODE_ENV === "production") {
       for (const origin of env.CORS_ORIGINS) {

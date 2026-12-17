@@ -230,7 +230,8 @@ describe("GET /users/me", () => {
     expect(res.status).toBe(200);
     expect(res.headers["cache-control"]).toBe("no-store");
     expect(Object.keys(res.body.user).sort()).toEqual(["createdAt", "email", "emailVerifiedAt", "id", "role"]);
-    expect(res.body.user).toMatchObject({ email: EMAIL, role: "USER", emailVerifiedAt: null });
+    // Verified: since step 5 only verified accounts can log in.
+    expect(res.body.user).toMatchObject({ email: EMAIL, role: "USER", emailVerifiedAt: expect.any(String) });
   });
 
   it("never leaks the password hash, lockout state or refresh token data", async () => {

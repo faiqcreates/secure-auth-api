@@ -6,23 +6,27 @@ export function normalizeEmail(raw: string): string {
   return raw.normalize("NFC").trim().toLowerCase();
 }
 
-const email = z
+export const emailField = z
   .string()
   .max(320) // cheap cap before any further work
   .transform(normalizeEmail)
   .pipe(z.email().max(254));
+const email = emailField;
+
+/** A NEW password (register, reset, change): the full shared policy. */
+export const newPasswordField = z
+  .string()
+  .max(1024)
+  .transform(normalizePassword)
+  .superRefine((pw, ctx) => {
+    const problem = checkPasswordPolicy(pw);
+    if (problem) ctx.addIssue({ code: "custom", message: PASSWORD_MESSAGES[problem] });
+  });
 
 export const registerSchema = z
   .object({
     email,
-    password: z
-      .string()
-      .max(1024)
-      .transform(normalizePassword)
-      .superRefine((pw, ctx) => {
-        const problem = checkPasswordPolicy(pw);
-        if (problem) ctx.addIssue({ code: "custom", message: PASSWORD_MESSAGES[problem] });
-      }),
+    password: newPasswordField,
   })
   .strict();
 

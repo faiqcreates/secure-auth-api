@@ -10,8 +10,14 @@ export interface AuthDb {
   user: {
     findUnique(args: {
       where: { email: string };
-      select: { id: true; passwordHash: true; lockedUntil: true; failedLoginCount: true };
-    }): Promise<{ id: string; passwordHash: string; lockedUntil: Date | null; failedLoginCount: number } | null>;
+      select: { id: true; passwordHash: true; lockedUntil: true; failedLoginCount: true; emailVerifiedAt: true };
+    }): Promise<{
+      id: string;
+      passwordHash: string;
+      lockedUntil: Date | null;
+      failedLoginCount: number;
+      emailVerifiedAt: Date | null;
+    } | null>;
     create(args: { data: { email: string; passwordHash: string }; select: { id: true } }): Promise<{ id: string }>;
     update(args: {
       where: { id: string };
@@ -66,6 +72,11 @@ export interface AuthServiceDeps {
   lockoutThreshold: number;
   lockoutMinutes: number;
   refreshTtlDays: number;
+  /**
+   * Called for a newly created account only (accountService.sendVerification). It must return
+   * at once (the mail goes out in the background), so new and duplicate emails take the same time.
+   */
+  onRegistered?: (user: { id: string; email: string }, ctx: RequestContext) => void;
   /** Injectable for tests. */
   hashPassword?: (plain: string) => Promise<string>;
   verifyPassword?: (hash: string, plain: string) => Promise<boolean>;
@@ -149,6 +160,7 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
       try {
         const user = await db.user.create({ data: { email, passwordHash }, select: { id: true } });
         await audit.record({ event: AuditEvent.REGISTER, userId: user.id, ...ctx, metadata: { result: "created" } });
+        deps.onRegistered?.({ id: user.id, email }, ctx);
       } catch (err) {
         if (!isUniqueViolation(err)) throw err;
         // Same response as success; the audit trail records what really happened.
@@ -159,7 +171,7 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     async login(email, password, ctx) {
       const user = await db.user.findUnique({
         where: { email },
-        select: { id: true, passwordHash: true, lockedUntil: true, failedLoginCount: true },
+        select: { id: true, passwordHash: true, lockedUntil: true, failedLoginCount: true, emailVerifiedAt: true },
       });
 
       if (!user) {
@@ -198,6 +210,13 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
             await audit.record({ event: AuditEvent.ACCOUNT_LOCKED, userId: user.id, ...ctx, metadata: { minutes: deps.lockoutMinutes } });
           }
         }
+        return FAIL;
+      }
+
+      if (user.emailVerifiedAt === null) {
+        // Right password, unproven email: the same 401 after the same single argon2 verify.
+        // Not counted as a failure (the password was right), so it cannot trigger a lockout.
+        await audit.record({ event: AuditEvent.LOGIN_FAILURE, userId: user.id, ...ctx, metadata: { reason: "unverified" } });
         return FAIL;
       }
 

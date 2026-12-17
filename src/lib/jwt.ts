@@ -16,6 +16,11 @@ export interface AccessTokenClaims {
   iat: number;
   exp: number;
   jti: string;
+  /**
+   * Issue time in milliseconds, from the signed `iat_ms` claim (it must fall inside the `iat` second).
+   * A token without it counts as issued at the START of its iat second (the conservative choice).
+   */
+  issuedAtMs: number;
 }
 
 export class InvalidTokenError extends Error {}
@@ -30,13 +35,16 @@ export function createAccessTokenService(config: AccessTokenConfig): AccessToken
   const key = new TextEncoder().encode(config.secret);
   return {
     sign(userId) {
-      return new SignJWT({})
+      const ms = Date.now();
+      const iat = Math.floor(ms / 1000);
+      // iat_ms: JWT iat has whole-second precision, too coarse for the password-change check.
+      return new SignJWT({ iat_ms: ms })
         .setProtectedHeader({ alg: ALG, typ: "JWT" })
         .setSubject(userId)
         .setIssuer(config.issuer)
         .setAudience(config.audience)
-        .setIssuedAt()
-        .setExpirationTime(`${ACCESS_TOKEN_TTL_SECONDS}s`)
+        .setIssuedAt(iat)
+        .setExpirationTime(iat + ACCESS_TOKEN_TTL_SECONDS)
         .setJti(randomUUID())
         .sign(key);
     },
@@ -49,9 +57,18 @@ export function createAccessTokenService(config: AccessTokenConfig): AccessToken
           requiredClaims: ["sub", "iat", "exp", "jti"],
           typ: "JWT",
         });
-        const { sub, iat, exp, jti } = payload;
+        const { sub, iat, exp, jti, iat_ms } = payload as typeof payload & { iat_ms?: unknown };
         if (typeof sub !== "string" || !UUID.test(sub) || typeof jti !== "string") throw new InvalidTokenError();
-        return { sub, iat: iat as number, exp: exp as number, jti };
+        const iatS = iat as number;
+        let issuedAtMs = iatS * 1000;
+        if (iat_ms !== undefined) {
+          // Must agree with iat: a token cannot claim a later issue time than its own iat second.
+          if (typeof iat_ms !== "number" || !Number.isInteger(iat_ms) || Math.floor(iat_ms / 1000) !== iatS) {
+            throw new InvalidTokenError();
+          }
+          issuedAtMs = iat_ms;
+        }
+        return { sub, iat: iatS, exp: exp as number, jti, issuedAtMs };
       } catch {
         throw new InvalidTokenError("invalid token");
       }
@@ -60,10 +77,10 @@ export function createAccessTokenService(config: AccessTokenConfig): AccessToken
 }
 
 /**
- * True when the token predates the last password change and must be rejected.
- * Compared in whole seconds (JWT iat granularity): a token issued in the same
- * second as the change is still accepted.
+ * True when the token was issued before the last password change and must be rejected.
+ * Millisecond precision, so a token issued just before a reset in the same second is refused,
+ * and a token issued just after it (a new login, or the one change-password returns) is accepted.
  */
-export function issuedBeforePasswordChange(iat: number, passwordChangedAt: Date): boolean {
-  return iat < Math.floor(passwordChangedAt.getTime() / 1000);
+export function issuedBeforePasswordChange(issuedAtMs: number, passwordChangedAt: Date): boolean {
+  return issuedAtMs < passwordChangedAt.getTime();
 }
