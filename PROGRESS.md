@@ -7,7 +7,7 @@
 | 3 | Register + login | ✅ Code done, DB integration tests pending (run by owner) |
 | 4 | Sessions (refresh rotation, logout, /me) | ✅ Code done, DB integration tests pending (run by owner) |
 | 5 | Account flows (verify, forgot/reset, change password) | ✅ Code done, DB integration tests pending (run by owner) |
-| 6 | RBAC, hardening, security tests, README, SECURITY.md | — |
+| 6 | RBAC, hardening, security tests, README, SECURITY.md | ✅ Code done, `ROLE_DENIED` migration + DB integration tests pending (run by owner) |
 
 ## Step 1: Scaffold + CI (done, branch `feat/step-1-scaffold`)
 **Built**
@@ -145,3 +145,45 @@
 - No "password changed" notice email.
 - Old token rows are not cleaned up.
 - The ms-precision check needs synced clocks across instances.
+
+## Step 6: RBAC and hardening (code done, branch `feat/step-6-rbac-hardening`)
+**Packages:** none added. `npm audit`: **0 vulnerabilities** (all dependencies, and with `--omit=dev`).
+**Schema:** new enum value `AuditEvent.ROLE_DENIED`. Migration `prisma/migrations/20261218120000_add_role_denied` (`ALTER TYPE ... ADD VALUE`), written by hand, **not applied** (owner runs it).
+
+**Built**
+- `src/middleware/requireRole.ts`: runs after `authenticate` and reads only `req.auth.role` (loaded from the DB on every request). No `req.auth` → 401 (fails closed). Wrong role → generic 403 + a `ROLE_DENIED` audit row (`requiredRole`, `area` = mount path, `method`; never tokens or request data).
+- `src/modules/admin/`: `GET /api/v1/admin/users`.
+  - Gate at router level: `no-store` → authenticate → per-user limit (100 per `RATE_LIMIT_WINDOW_MS`, **before** the role check, so a USER can write at most 100 `ROLE_DENIED` rows per window) → `requireRole("ADMIN")`. Unknown `/admin/*` paths answer 401/403, never 404.
+  - `.strict()` query: `limit` must be 1–3 plain digits, 1..100 (default 20); `cursor` must be a UUID. Errors never echo input.
+  - Keyset pagination (`createdAt`, then `id`), take `limit + 1` to compute `nextCursor`, limit clamped again in the service. It shares the `/me` select allowlist (`PUBLIC_USER_SELECT`) and rebuilds each object (`toPublicUser`).
+- `src/app.ts`: helmet tuned for a JSON API (`HELMET_OPTIONS`): CSP `default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, HSTS 1 year, `no-referrer`, CORP `same-origin`. Global `Cache-Control: no-store`. Mounts `/admin` when `adminService` + `audit` are given. `server.ts` wires them.
+- `src/middleware/errorHandler.ts`: `loggableError` logs only the class name and code for Prisma errors, whose messages can repeat query values (such as an email); other errors keep message and stack in the log. Responses are unchanged (generic).
+- `prisma/seed-lib.ts` / `seed.ts`: every ADMIN grant (create or promote) writes a `ROLE_CHANGED` audit row (ids and roles only). A re-run on an existing ADMIN changes nothing.
+- Reviews:
+  - Audit coverage, documented in SECURITY.md. Anonymous denials stay in request logs only, by design.
+  - Headers, CORS, body limits, trust proxy and error responses.
+  - OWASP Top 10: 21 rows in SECURITY.md. **No high findings.** The fixable mediums were fixed (500 log leak, seed `ROLE_CHANGED`, plus the role gate and `ROLE_DENIED`). The rest are accepted limits with reasons.
+- Docs: README rewritten for recruiters (problem, features, API table, Mermaid architecture, run locally, tests, tech choices, security design, deploying later); SECURITY.md final (threat model, mitigations, audit coverage, OWASP table, testing, limits).
+
+**Tests (413 passing, 16 DB tests skipped without TEST_DATABASE_URL):**
+- **RBAC** (`rbac.routes.test.ts`):
+  - 401 cases: no token, a malformed token, the wrong scheme, `alg:none`, a deleted user.
+  - USER → 403 with exactly one `ROLE_DENIED` row (no token, no email in it).
+  - Unknown admin paths → 403.
+  - `role` in the query, headers or body, and a validly signed JWT with `role: "ADMIN"` → still 403.
+  - Demotion and promotion take effect on the next request.
+  - The per-user 429 caps `ROLE_DENIED` rows.
+- **Admin list:** safe keys only (no hash, lockout or token data, even when set on the row); the select equals the allowlist; cursor paging with no gaps or duplicates; default 20 and cap 100. 18 bad queries → 400 without echo: over the cap, 0, negative, exponent, hex, padded, decimal, huge, SQL, repeated key, bad cursor, `role`, `select`, `include`, brackets, `$ne`, `__proto__`. Other methods → 404.
+- **Service** (`admin.service.test.ts`): limit clamping, cursor + skip, `nextCursor`, extra fields from the data layer dropped.
+- **Security sweep** (`security.test.ts`):
+  - Exact headers on 200, 404 and 401; CORS preflight for allowed and foreign origins; form bodies not parsed.
+  - A bare 500 with no stack, path, Prisma code or message in production and development; Prisma errors logged without the email.
+  - Broken access control: `/me` ignores another user's id; no `/users/:id`; change-password cannot target another account; `requireRole` fails closed.
+  - Mass assignment on all 9 POST routes with 6 kinds of extra field; `__proto__` does not pollute.
+  - 11 injection payloads × 6 route fields: never a 500, never echoed, and only strings reach the DB layer.
+- **Seed:** `ROLE_CHANGED` on create and promote, none on re-run, no email or password in the rows. `app.test` now expects `X-Frame-Options: DENY`.
+- **DB integration** (`admin.int.test.ts`, 3 tests, skipped): a real `ROLE_DENIED` row and its metadata, real paging with safe fields, demotion. It uses its own email domain so other integration files' cleanup cannot delete its rows.
+
+**Pending (owner):** apply the `ROLE_DENIED` migration (dev DB and the Neon test branch), then run all integration tests with `TEST_DATABASE_URL`.
+
+**Known limits:** see SECURITY.md (OWASP table and known limits). New in this step: admin reads are not audited; there is no role-change API (roles change in the DB only); there is no alerting on audit events. The step 3–5 integration files share one cleanup domain, so run integration tests with `--no-file-parallelism`.
