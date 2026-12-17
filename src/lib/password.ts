@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import argon2 from "argon2";
 
 /** OWASP-recommended argon2id baseline: 19 MiB memory, 2 iterations, 1 lane. */
@@ -15,6 +16,20 @@ export function hashPassword(plain: string): Promise<string> {
   return argon2.hash(plain, ARGON2_OPTIONS);
 }
 
-export function verifyPassword(hash: string, plain: string): Promise<boolean> {
-  return argon2.verify(hash, plain);
+/** Never throws: a malformed stored hash counts as a mismatch. */
+export async function verifyPassword(hash: string, plain: string): Promise<boolean> {
+  try {
+    return await argon2.verify(hash, plain);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Made ONCE at startup through hashPassword, so it has exactly the same argon2id
+ * parameters as real hashes. Verifying against it for unknown emails makes
+ * "no such user" cost the same as "wrong password".
+ */
+export function createDummyHash(): Promise<string> {
+  return hashPassword(randomBytes(32).toString("base64url"));
 }

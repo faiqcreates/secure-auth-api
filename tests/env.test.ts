@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { EnvError, loadEnv as rawLoadEnv } from "../src/config/env.js";
-import { TEST_DB_URL } from "./helpers.js";
+import { TEST_DB_URL, TEST_JWT_SECRET } from "./helpers.js";
 
-// Every case gets a valid DATABASE_URL unless it overrides it.
-const loadEnv = (source: Record<string, string | undefined>) => rawLoadEnv({ DATABASE_URL: TEST_DB_URL, ...source });
+// Every case gets a valid DATABASE_URL and JWT_SECRET unless it overrides them.
+const loadEnv = (source: Record<string, string | undefined>) =>
+  rawLoadEnv({ DATABASE_URL: TEST_DB_URL, JWT_SECRET: TEST_JWT_SECRET, ...source });
 
 describe("env validation", () => {
   it("applies safe defaults", () => {
@@ -31,8 +32,31 @@ describe("env validation", () => {
     ["DATABASE_URL with injected whitespace", { DATABASE_URL: "postgresql://u:p@h/db; DROP TABLE x" }],
     ["production DATABASE_URL without TLS", { NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@h/db" }],
     ["production DATABASE_URL with sslmode=disable", { NODE_ENV: "production", DATABASE_URL: "postgresql://u:p@h/db?sslmode=disable" }],
+    ["missing JWT_SECRET", { JWT_SECRET: undefined }],
+    ["short JWT_SECRET", { JWT_SECRET: "x".repeat(31) }],
+    ["JWT_SECRET with whitespace", { JWT_SECRET: `${"x".repeat(32)} y` }],
+    ["COOKIE_SECURE=false in production", { NODE_ENV: "production", COOKIE_SECURE: "false", DATABASE_URL: "postgresql://u:p@h/db?sslmode=require" }],
+    ["COOKIE_SECURE not a boolean", { COOKIE_SECURE: "yes" }],
+    ["lockout threshold below 3", { LOCKOUT_THRESHOLD: "1" }],
+    ["refresh TTL over 30 days", { REFRESH_TOKEN_TTL_DAYS: "90" }],
   ])("rejects %s", (_name, source) => {
     expect(() => loadEnv(source)).toThrow(EnvError);
+  });
+
+  it("COOKIE_SECURE defaults to true and may be false only outside production", () => {
+    expect(loadEnv({}).COOKIE_SECURE).toBe(true);
+    expect(loadEnv({ NODE_ENV: "development", COOKIE_SECURE: "false" }).COOKIE_SECURE).toBe(false);
+    expect(loadEnv({ NODE_ENV: "test", COOKIE_SECURE: "false" }).COOKIE_SECURE).toBe(false);
+  });
+
+  it("never echoes the JWT secret in errors", () => {
+    try {
+      loadEnv({ JWT_SECRET: "short-secret-value" });
+      expect.unreachable();
+    } catch (err) {
+      expect((err as Error).message).toContain("JWT_SECRET");
+      expect((err as Error).message).not.toContain("short-secret-value");
+    }
   });
 
   it("error messages name the key but never echo the value", () => {

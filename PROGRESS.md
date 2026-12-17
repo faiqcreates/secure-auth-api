@@ -4,7 +4,7 @@
 |---|---|---|
 | 1 | Scaffold + CI | ✅ Done |
 | 2 | Data layer (Prisma, migration, seed, audit) | ✅ Code done, migration pending (run by owner) |
-| 3 | Register + login | ⏳ Next |
+| 3 | Register + login | ✅ Code done, DB integration tests pending (run by owner) |
 | 4 | Sessions (refresh rotation, logout, /me) | — |
 | 5 | Account flows (verify, forgot/reset, change password) | — |
 | 6 | RBAC, hardening, security tests, README, SECURITY.md | — |
@@ -31,7 +31,7 @@
 
 **Built**
 - `prisma/schema.prisma`: `User` (argon2id hash, role, emailVerifiedAt, passwordChangedAt, failedLoginCount, lockedUntil), `RefreshToken` (SHA-256 `tokenHash`, `familyId`, `replacedById` rotation chain, revokedAt), `VerificationToken` (hashed, purpose, expiresAt, usedAt), `AuditLog` (event enum, nullable userId kept on user delete, ip, userAgent, small JSON metadata). Enums: `Role`, `TokenPurpose`, `AuditEvent`. Indexes on lookups and expiry.
-- `prisma.config.ts` (Prisma 7): migrations use `DIRECT_URL`; loads `.env` with Node's built-in `process.loadEnvFile` (no dotenv). The generated client goes to `src/generated/` (gitignored); CI runs `prisma generate` offline.
+- `prisma.config.ts` (Prisma 7): migrations use `env("DIRECT_URL")` (fails fast if missing); loads `.env` with Node's built-in `process.loadEnvFile` (no dotenv; only a missing `.env` is ignored, a malformed one errors). The generated client goes to `src/generated/` (gitignored); CI runs `prisma generate` offline.
 - `src/config/env.ts`: `DATABASE_URL` is required and must be a postgres URL; production requires `sslmode=require` or stricter.
 - `src/lib/prisma.ts`: PrismaClient over `@prisma/adapter-pg`. `src/lib/password.ts`: argon2id with OWASP params (19 MiB, t=2, p=1).
 - `src/modules/audit/audit.service.ts`: `createAuditService(db, logger).record(...)`. Validates the event; keeps userId only if it is a UUID and ip only if it is a real IP; strips control characters (log forging) and caps the user agent at 256 chars. Metadata: primitives only, max 20 keys, 200 chars each; drops keys like password/token/email/hash/cookie; redacts JWT- or secret-looking values. A DB failure never throws (it returns false) and logs only the error code.
@@ -44,5 +44,22 @@
 
 **Known limits:** DB integration tests (with `TEST_DATABASE_URL` on a Neon test branch) are deferred to step 3, where they will cover real flows. Email case-insensitivity depends on the app lower-casing emails (no citext). argon2 and prisma install scripts are not approved under npm allowScripts; argon2 loads from its prebuilt binary and everything works.
 
-## Step 3: Register and login (next)
-- Shared password policy (12–128 chars, common-password list), register and login with generic responses and equal timing, lockout, audit events, and DB integration tests on a Neon test branch.
+## Step 3: Register and login (code done, branch `feat/step-3-register-login`)
+**Package:** `jose` 6.3.1 (pinned exact, MIT, zero dependencies). `npm audit` reports 0 vulnerabilities, both before and after the install.
+
+**Built**
+- `src/lib/passwordPolicy.ts` + `commonPasswords.ts`: NFC normalization; 12–128 chars counted in code points; a hand-built common-password list of **804** entries, case-insensitive (provenance and limits in SECURITY.md); a single repeated character is rejected. The seed now uses the same policy.
+- `src/lib/password.ts`: `createDummyHash()` (made once at startup through `hashPassword`, so its parameters are the same); `verifyPassword` never throws.
+- `src/lib/jwt.ts`: jose HS256, algorithm pinned; iss, aud, exp, sub (UUID) and jti required; 10-min TTL; plus the `issuedBeforePasswordChange` helper for step 4.
+- `src/lib/tokens.ts`: 32-byte opaque tokens, SHA-256 hex, a refresh cookie (HttpOnly, SameSite=Strict, `Path=/api/v1/auth`, Secure unless `COOKIE_SECURE=false` outside production).
+- `src/modules/auth/`: `.strict()` Zod schemas (no input echoed back); a service with register (hashes first, a duplicate gives the same result) and login (dummy-hash verify for unknown emails, verify even when locked, an atomic failure counter, a conditional lock that never extends, a reset on success, a new refresh token family per login, audit events); routes `POST /auth/register` (202) and `/auth/login` (200 or a generic 401, `Cache-Control: no-store`).
+- `src/middleware/rateLimit.ts`: a per-route per-IP limiter plus a per-email limiter keyed on SHA-256 of the normalized email, for every email.
+- `src/config/env.ts` + `.env.example`: JWT_*, REFRESH_TOKEN_TTL_DAYS, COOKIE_SECURE (must be true in production), LOCKOUT_*, AUTH_RATE_LIMIT_*, TEST_DATABASE_URL (tests only).
+- `createApp(env, logger, { authService })`. `server.ts` wires Prisma, audit, JWT and the dummy hash, and disconnects Prisma on shutdown.
+- New `SECURITY.md`.
+
+**Tests (163 passing, 4 DB tests skipped without TEST_DATABASE_URL):** policy edges (11/12/128/129 chars, emoji, NFC, common passwords in any case); argon2 does not truncate at NUL; the dummy hash has the same parameters as a real hash. JWT: `none`, HS512, RS256, wrong iss/aud, expired, tampered, wrong key, non-UUID sub, missing jti, junk. Service (spy-based, no wall-clock): verify runs once, against the dummy hash for unknown emails and against the real hash when locked; a duplicate registration hashes once; lockout triggers, never extends, expires, and resets on success; only the token hash is stored. Routes: identical status, body and header names for unknown, wrong and locked; cookie flags; Secure toggle. Malicious input on both routes: role and id injection, `$ne`/`$gt` operators, arrays, numbers, nulls, SQL-ish, CRLF, oversized fields, an array body, `__proto__`, text/plain, a body over 10 kb. Rate limits: per-IP 429 on both routes; the per-email limit shares a bucket across case and whitespace variants and treats existing and unknown emails the same. Logs contain no password, email, access token or refresh token.
+
+**Pending (owner):** run `tests/auth.int.test.ts` against a Neon test branch (real register, duplicate, login, cookie hash, lockout and audit rows).
+
+**Known limits:** see SECURITY.md (small common-password list, login before email verification until step 5, in-memory rate-limit store, lockout DoS, passwordChangedAt enforced from step 4).

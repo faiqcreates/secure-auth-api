@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { hashPassword, PASSWORD_MAX, PASSWORD_MIN } from "../src/lib/password.js";
+import { hashPassword } from "../src/lib/password.js";
+import { checkPasswordPolicy, normalizePassword, PASSWORD_MESSAGES } from "../src/lib/passwordPolicy.js";
 
 export class SeedRefusedError extends Error {}
 
@@ -9,10 +10,14 @@ const seedSchema = z.object({
     .trim()
     .toLowerCase()
     .pipe(z.email({ error: "must be a valid email" }).max(254)),
+  // Same shared policy as /register (length in code points, common-password check). Messages never echo the value.
   SEED_ADMIN_PASSWORD: z
     .string({ error: "is required" })
-    .min(PASSWORD_MIN, `must be at least ${PASSWORD_MIN} characters`)
-    .max(PASSWORD_MAX, `must be at most ${PASSWORD_MAX} characters`),
+    .transform(normalizePassword)
+    .superRefine((pw, ctx) => {
+      const problem = checkPasswordPolicy(pw);
+      if (problem) ctx.addIssue({ code: "custom", message: PASSWORD_MESSAGES[problem] });
+    }),
   DATABASE_URL: z.string({ error: "is required" }).regex(/^postgres(ql)?:\/\/\S+$/, "must be a postgres URL"),
 });
 

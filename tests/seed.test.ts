@@ -8,7 +8,7 @@ import { TEST_DB_URL } from "./helpers.js";
 const GOOD = {
   NODE_ENV: "development",
   SEED_ADMIN_EMAIL: "  Admin@Example.COM ",
-  SEED_ADMIN_PASSWORD: "correct-horse-battery-staple",
+  SEED_ADMIN_PASSWORD: "tidal-marble-fig-orchard-47",
   DATABASE_URL: TEST_DB_URL,
 };
 
@@ -27,7 +27,7 @@ describe("seed guard", () => {
         SystemRoot: process.env.SystemRoot,
         NODE_ENV: "production",
         SEED_ADMIN_EMAIL: "admin@example.com",
-        SEED_ADMIN_PASSWORD: "correct-horse-battery-staple",
+        SEED_ADMIN_PASSWORD: "tidal-marble-fig-orchard-47",
         DATABASE_URL: "postgresql://nobody:nothing@127.0.0.1:1/none",
       },
       encoding: "utf8",
@@ -35,7 +35,7 @@ describe("seed guard", () => {
     });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("Refusing to seed: NODE_ENV=production");
-    expect(res.stderr + res.stdout).not.toContain("correct-horse-battery-staple");
+    expect(res.stderr + res.stdout).not.toContain("tidal-marble-fig-orchard-47");
   });
 });
 
