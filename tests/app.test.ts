@@ -29,7 +29,7 @@ describe("security headers (helmet)", () => {
     expect(res.headers["content-security-policy"]).toBeDefined();
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["strict-transport-security"]).toBeDefined();
-    expect(res.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    expect(res.headers["x-frame-options"]).toBe("DENY");
   });
 });
 

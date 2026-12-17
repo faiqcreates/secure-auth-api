@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { hashPassword } from "../src/lib/password.js";
 import { checkPasswordPolicy, normalizePassword, PASSWORD_MESSAGES } from "../src/lib/passwordPolicy.js";
+import { AuditEvent, type AuditService } from "../src/modules/audit/audit.service.js";
 
 export class SeedRefusedError extends Error {}
 
@@ -47,7 +48,7 @@ export function loadSeedEnv(source: Record<string, string | undefined>): SeedEnv
 /** Minimal Prisma slice for the seed, so it can be unit-tested with a fake. */
 export interface SeedDb {
   user: {
-    findUnique(args: { where: { email: string }; select: { id: true } }): Promise<{ id: string } | null>;
+    findUnique(args: { where: { email: string }; select: { id: true; role: true } }): Promise<{ id: string; role: "USER" | "ADMIN" } | null>;
     create(args: {
       data: { email: string; passwordHash: string; role: "ADMIN"; emailVerifiedAt: Date };
       select: { id: true };
@@ -59,17 +60,30 @@ export interface SeedDb {
 /**
  * Idempotent. Creates the admin if missing; if the account exists only its role is
  * (re)asserted. An existing password is never overwritten by re-running the seed.
+ * Every actual grant of ADMIN writes a ROLE_CHANGED audit row (ids and roles only, never the email).
  */
-export async function seedAdmin(db: SeedDb, env: Pick<SeedEnv, "SEED_ADMIN_EMAIL" | "SEED_ADMIN_PASSWORD">) {
-  const existing = await db.user.findUnique({ where: { email: env.SEED_ADMIN_EMAIL }, select: { id: true } });
+export async function seedAdmin(
+  db: SeedDb,
+  env: Pick<SeedEnv, "SEED_ADMIN_EMAIL" | "SEED_ADMIN_PASSWORD">,
+  audit?: AuditService,
+) {
+  const existing = await db.user.findUnique({ where: { email: env.SEED_ADMIN_EMAIL }, select: { id: true, role: true } });
   if (existing) {
-    await db.user.update({ where: { id: existing.id }, data: { role: "ADMIN" }, select: { id: true } });
+    if (existing.role !== "ADMIN") {
+      await db.user.update({ where: { id: existing.id }, data: { role: "ADMIN" }, select: { id: true } });
+      await audit?.record({
+        event: AuditEvent.ROLE_CHANGED,
+        userId: existing.id,
+        metadata: { from: existing.role, to: "ADMIN", source: "seed" },
+      });
+    }
     return { created: false };
   }
   const passwordHash = await hashPassword(env.SEED_ADMIN_PASSWORD);
-  await db.user.create({
+  const user = await db.user.create({
     data: { email: env.SEED_ADMIN_EMAIL, passwordHash, role: "ADMIN", emailVerifiedAt: new Date() },
     select: { id: true },
   });
+  await audit?.record({ event: AuditEvent.ROLE_CHANGED, userId: user.id, metadata: { from: null, to: "ADMIN", source: "seed" } });
   return { created: true };
 }
