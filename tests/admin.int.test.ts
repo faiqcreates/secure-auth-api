@@ -16,7 +16,7 @@ import { createAuthService } from "../src/modules/auth/auth.service.js";
 import { buildTestApp, buildTestEnv } from "./helpers.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
-// Its own domain, so the other integration files' cleanup (which matches "@int-test.invalid") never deletes these rows.
+// Each integration file has its own domain, so parallel files never delete each other's rows during cleanup.
 const DOMAIN = "@admin-int-test.invalid";
 const GOOD_PW = "tidal-marble-fig-orchard-47";
 const run = `${Date.now()}`;

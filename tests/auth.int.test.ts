@@ -1,6 +1,6 @@
 /**
  * Real-database flows on a Neon TEST branch. Skipped unless TEST_DATABASE_URL is set
- * (in the shell, or in .env: `npm test` loads it with node --env-file-if-exists). Only touches users under @int-test.invalid and cleans them up.
+ * (in the shell, or in .env: `npm test` loads it with node --env-file-if-exists). Only touches users under @auth-int-test.invalid and cleans them up.
  */
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +14,8 @@ import { createAuthService } from "../src/modules/auth/auth.service.js";
 import { buildTestApp, buildTestEnv } from "./helpers.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
-const DOMAIN = "@int-test.invalid";
+// Unique to this file: integration files run in parallel, and cleanup deletes every user under this domain.
+const DOMAIN = "@auth-int-test.invalid";
 const GOOD_PW = "tidal-marble-fig-orchard-47";
 const run = `${Date.now()}`;
 const email = (name: string) => `${name}-${run}${DOMAIN}`;

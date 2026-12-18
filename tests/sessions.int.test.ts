@@ -1,7 +1,7 @@
 /**
  * Session flows on a real Postgres (Neon TEST branch). Skipped unless TEST_DATABASE_URL is set.
  * Proves what the fakes cannot: the row-level race in a real transaction.
- * Only touches users under @int-test.invalid and cleans them up.
+ * Only touches users under @sessions-int-test.invalid and cleans them up.
  */
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -17,7 +17,8 @@ import { createUsersService } from "../src/modules/users/users.service.js";
 import { ALLOWED_ORIGIN, buildTestApp, buildTestEnv } from "./helpers.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
-const DOMAIN = "@int-test.invalid";
+// Unique to this file: integration files run in parallel, and cleanup deletes every user under this domain.
+const DOMAIN = "@sessions-int-test.invalid";
 const GOOD_PW = "tidal-marble-fig-orchard-47";
 const run = `s${Date.now()}`;
 const email = (name: string) => `${name}-${run}${DOMAIN}`;
