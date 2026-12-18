@@ -147,4 +147,3 @@ The review covered `src/`, `prisma/`, the CI workflow and the dependency tree. N
 - **change-password needs the refresh cookie to keep the current session.** A client that cannot send it is logged out everywhere, this session included, apart from the returned access token.
 - **Admin reads are not audited**, and there is no API to change roles (by design: roles change only in the database, where the seed audits its own grants; a manual SQL update is not audited).
 - **No MFA, and no alerting** on audit events. The audit table is the data source a future alerting job would read.
-- **Integration tests share one domain.** The step 3–5 integration files all clean up `@int-test.invalid` users, so run them with `--no-file-parallelism` (the admin file uses its own domain).

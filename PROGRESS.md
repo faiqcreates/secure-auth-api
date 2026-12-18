@@ -186,4 +186,4 @@
 
 **Pending (owner):** apply the `ROLE_DENIED` migration (dev DB and the Neon test branch), then run all integration tests with `TEST_DATABASE_URL`.
 
-**Known limits:** see SECURITY.md (OWASP table and known limits). New in this step: admin reads are not audited; there is no role-change API (roles change in the DB only); there is no alerting on audit events. The step 3–5 integration files share one cleanup domain, so run integration tests with `--no-file-parallelism`.
+**Known limits:** see SECURITY.md (OWASP table and known limits). New in this step: admin reads are not audited; there is no role-change API (roles change in the DB only); there is no alerting on audit events. Each integration test file uses its own email domain for its users and cleanup, so the files can run in parallel.

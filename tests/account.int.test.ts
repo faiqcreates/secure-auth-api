@@ -1,7 +1,7 @@
 /**
  * Account flows on a real Postgres (Neon TEST branch). Skipped unless TEST_DATABASE_URL is set.
  * Proves what the fakes cannot: real single-use claims, real cascades and real audit rows.
- * Only touches users under @int-test.invalid and cleans them up. Mail is captured, never sent.
+ * Only touches users under @account-int-test.invalid and cleans them up. Mail is captured, never sent.
  */
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -19,7 +19,8 @@ import { createFakeBackground, createFakeMailer } from "./fakes.js";
 import { ALLOWED_ORIGIN, buildTestApp, buildTestEnv } from "./helpers.js";
 
 const TEST_DB = process.env.TEST_DATABASE_URL;
-const DOMAIN = "@int-test.invalid";
+// Unique to this file: integration files run in parallel, and cleanup deletes every user under this domain.
+const DOMAIN = "@account-int-test.invalid";
 const PW = "tidal-marble-fig-orchard-47";
 const NEW_PW = "copper-lantern-river-93";
 const run = `a${Date.now()}`;
