@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import { TokenPurpose } from "../../generated/prisma/enums.js";
 import type { AccessTokenService } from "../../lib/jwt.js";
 import { ACCESS_TOKEN_TTL_SECONDS } from "../../lib/jwt.js";
@@ -11,6 +12,8 @@ export { TokenPurpose };
 
 export const VERIFY_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const RESET_TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
+/** MAIL_DAILY_LIMIT applies to any rolling window of this length. */
+export const MAIL_CAP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const TTL: Record<TokenPurpose, number> = {
   EMAIL_VERIFICATION: VERIFY_TOKEN_TTL_MS,
   PASSWORD_RESET: RESET_TOKEN_TTL_MS,
@@ -37,6 +40,7 @@ export interface SessionRow {
 }
 
 export interface VerificationTokenDb {
+  count(args: { where: { createdAt: { gt: Date } } }): Promise<number>;
   findUnique(args: { where: { tokenHash: string }; select: typeof TOKEN_SELECT }): Promise<TokenRow | null>;
   create(args: {
     data: { tokenHash: string; purpose: TokenPurpose; userId: string; expiresAt: Date };
@@ -92,6 +96,9 @@ export interface AccountServiceDeps {
   background: Background;
   /** Front-end origin for links in emails. */
   appBaseUrl: string;
+  /** Most emails in any rolling 24 hours, across all users. */
+  mailDailyLimit: number;
+  logger: Pick<Logger, "warn">;
   hashPassword?: (plain: string) => Promise<string>;
   verifyPassword?: (hash: string, plain: string) => Promise<boolean>;
   now?: () => Date;
@@ -156,15 +163,37 @@ export function createAccountService(deps: AccountServiceDeps): AccountService {
     return raw;
   }
 
+  /**
+   * The global daily mail cap. Every email carries exactly one new token row, so counting recent rows
+   * counts emails, and the count survives restarts. Returns null, with the user's older link left
+   * valid, when the cap is reached. Runs one at a time, so a burst in this process cannot overshoot.
+   */
+  let queue: Promise<unknown> = Promise.resolve();
+  function issueWithinCap(userId: string, purpose: TokenPurpose): Promise<string | null> {
+    const run = queue.then(async () => {
+      const since = new Date(now().getTime() - MAIL_CAP_WINDOW_MS);
+      if ((await db.verificationToken.count({ where: { createdAt: { gt: since } } })) >= deps.mailDailyLimit) {
+        deps.logger.warn({ limit: deps.mailDailyLimit, purpose }, "daily mail limit reached, email skipped");
+        return null;
+      }
+      return issue(userId, purpose);
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
   // The token goes in the URL fragment: browsers never send it to a server or in a Referer header.
   const link = (path: string, raw: string) => `${deps.appBaseUrl}/${path}#token=${raw}`;
+  // The bare token too: without a front end (or if a mail client breaks the link) it works against the API.
+  const linkAndToken = (path: string, raw: string) => `${link(path, raw)}\n\nOr use this token:\n${raw}\n`;
 
   async function mailVerification(user: { id: string; email: string }, ctx: RequestContext, result: string) {
-    const raw = await issue(user.id, TokenPurpose.EMAIL_VERIFICATION);
+    const raw = await issueWithinCap(user.id, TokenPurpose.EMAIL_VERIFICATION);
+    if (!raw) return;
     await mailer.send({
       to: user.email,
       subject: "Verify your email",
-      text: `Open this link to verify your email (valid for 24 hours):\n${link("verify-email", raw)}`,
+      text: `Open this link to verify your email (valid for 24 hours):\n${linkAndToken("verify-email", raw)}`,
     });
     await audit.record({ event: AuditEvent.EMAIL_VERIFICATION_SENT, userId: user.id, ...ctx, metadata: { result } });
   }
@@ -189,11 +218,15 @@ export function createAccountService(deps: AccountServiceDeps): AccountService {
           await audit.record({ event: AuditEvent.PASSWORD_RESET_REQUESTED, userId: null, ...ctx, metadata: { result: "unknown_user" } });
           return;
         }
-        const raw = await issue(user.id, TokenPurpose.PASSWORD_RESET);
+        const raw = await issueWithinCap(user.id, TokenPurpose.PASSWORD_RESET);
+        if (!raw) {
+          await audit.record({ event: AuditEvent.PASSWORD_RESET_REQUESTED, userId: user.id, ...ctx, metadata: { result: "daily_limit" } });
+          return;
+        }
         await mailer.send({
           to: email,
           subject: "Reset your password",
-          text: `Open this link to choose a new password (valid for 30 minutes):\n${link("reset-password", raw)}\nIf you did not ask for this, ignore this email.`,
+          text: `Open this link to choose a new password (valid for 30 minutes):\n${linkAndToken("reset-password", raw)}\nIf you did not ask for this, ignore this email.`,
         });
         await audit.record({ event: AuditEvent.PASSWORD_RESET_REQUESTED, userId: user.id, ...ctx, metadata: { result: "sent" } });
       });

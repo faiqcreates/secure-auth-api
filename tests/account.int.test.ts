@@ -80,7 +80,7 @@ describe.skipIf(!TEST_DB)("account flows against a real database", () => {
     await cleanup();
     const audit = createAuditService(prisma, createLogger("silent"));
     const tokens = createAccessTokenService({ secret: env.JWT_SECRET, issuer: env.JWT_ISSUER, audience: env.JWT_AUDIENCE });
-    account = createAccountService({ db: prisma, audit, tokens, mailer: mail.mailer, background: bg.background, appBaseUrl: env.APP_BASE_URL });
+    account = createAccountService({ db: prisma, audit, tokens, mailer: mail.mailer, background: bg.background, appBaseUrl: env.APP_BASE_URL, mailDailyLimit: 100_000, logger: createLogger("silent") });
     const auth = createAuthService({
       db: prisma,
       audit,

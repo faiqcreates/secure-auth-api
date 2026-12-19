@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createAccessTokenService } from "../src/lib/jwt.js";
 import { generateOpaqueToken, sha256Hex } from "../src/lib/tokens.js";
 import { AuditEvent } from "../src/modules/audit/audit.service.js";
-import { createAuthService } from "../src/modules/auth/auth.service.js";
+import { createAuthService, ROTATION_TX_MAX_WAIT_MS, ROTATION_TX_TIMEOUT_MS } from "../src/modules/auth/auth.service.js";
 import { createFakeAudit, createFakeDb } from "./fakes.js";
 
 const EMAIL = "alice@example.com";
@@ -16,10 +16,12 @@ async function setup() {
   const { audit, entries } = createFakeAudit();
   let clock = new Date("2026-12-17T10:00:00Z");
   const tokens = createAccessTokenService({ secret: randomBytes(32).toString("base64url"), issuer: "i", audience: "a" });
+  const warn = vi.fn();
   const service = createAuthService({
     db: fake.db,
     audit,
     tokens,
+    logger: { warn },
     dummyHash: "dummy",
     lockoutThreshold: 3,
     lockoutMinutes: 15,
@@ -35,7 +37,7 @@ async function setup() {
   const userId = fake.users.get(EMAIL)!.id;
   const live = () => fake.refreshTokens.filter((r) => r.revokedAt === null);
   return {
-    ...fake, service, entries, tokens, userId, live, first: login.refreshToken,
+    ...fake, service, entries, tokens, warn, userId, live, first: login.refreshToken,
     advance: (ms: number) => (clock = new Date(clock.getTime() + ms)),
   };
 }
@@ -63,6 +65,7 @@ describe("refresh: rotation", () => {
     const tx = vi.spyOn(t.db, "$transaction");
     await t.service.refresh(t.first, CTX);
     expect(tx).toHaveBeenCalledTimes(1);
+    expect(tx).toHaveBeenCalledWith(expect.any(Function), { maxWait: ROTATION_TX_MAX_WAIT_MS, timeout: ROTATION_TX_TIMEOUT_MS });
   });
 
   it("the new token gets a fresh expiry and can itself be rotated", async () => {
@@ -164,6 +167,30 @@ describe("refresh: concurrency", () => {
     const results = await Promise.all(Array.from({ length: 10 }, () => t.service.refresh(t.first, CTX)));
     expect(results.filter((r) => r.ok).length).toBeLessThanOrEqual(1);
     expect(t.live().length).toBe(0);
+  });
+});
+
+describe("refresh: transaction failure", () => {
+  it("a transaction that cannot start fails closed: no tokens, no writes, no retry, only the code logged", async () => {
+    const t = await setup();
+    const before = structuredClone(t.refreshTokens);
+    const sign = vi.spyOn(t.tokens, "sign");
+    const tx = vi.spyOn(t.db, "$transaction").mockRejectedValueOnce(
+      Object.assign(new Error(`Unable to start a transaction in the given time. ${t.first}`), { code: "P2028" }),
+    );
+    expect(await t.service.refresh(t.first, CTX)).toEqual({ ok: false });
+    expect(tx).toHaveBeenCalledTimes(1);
+    expect(sign).not.toHaveBeenCalled();
+    expect(t.refreshTokens).toEqual(before);
+    expect(t.entries).toEqual([]);
+    expect(t.warn.mock.calls).toEqual([[{ code: "P2028" }, "refresh rotation transaction failed"]]);
+  });
+
+  it("any other database error is not swallowed", async () => {
+    const t = await setup();
+    const err = Object.assign(new Error("boom"), { code: "P1001" });
+    vi.spyOn(t.db, "$transaction").mockRejectedValueOnce(err);
+    await expect(t.service.refresh(t.first, CTX)).rejects.toBe(err);
   });
 });
 

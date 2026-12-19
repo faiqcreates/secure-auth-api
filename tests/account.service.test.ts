@@ -4,6 +4,7 @@ import { createAccessTokenService, issuedBeforePasswordChange } from "../src/lib
 import { generateOpaqueToken, sha256Hex } from "../src/lib/tokens.js";
 import {
   createAccountService,
+  MAIL_CAP_WINDOW_MS,
   RESET_TOKEN_TTL_MS,
   TokenPurpose,
   VERIFY_TOKEN_TTL_MS,
@@ -19,11 +20,12 @@ const CTX = { ip: "203.0.113.7", userAgent: "vitest" };
 const BASE = "https://app.example";
 
 /** Both services over one fake DB, with no auto-verification: the real gate is under test. */
-function setup() {
+function setup(opts: { mailDailyLimit?: number } = {}) {
   const fake = createFakeDb({ autoVerify: false });
   const { audit, entries } = createFakeAudit();
   const mail = createFakeMailer();
   const bg = createFakeBackground();
+  const warn = vi.fn();
   const hashPassword = vi.fn(async (pw: string) => `hash(${pw})`);
   const verifyPassword = vi.fn(async (h: string, pw: string) => h === `hash(${pw})`);
   const tokens = createAccessTokenService({ secret: randomBytes(32).toString("base64url"), issuer: "i", audience: "a" });
@@ -34,6 +36,8 @@ function setup() {
     mailer: mail.mailer,
     background: bg.background,
     appBaseUrl: BASE,
+    mailDailyLimit: opts.mailDailyLimit ?? 1000,
+    logger: { warn },
     hashPassword,
     verifyPassword,
   });
@@ -50,7 +54,7 @@ function setup() {
     onRegistered: (u, c) => account.sendVerification(u, c),
   });
   const t = {
-    ...fake, ...mail, ...bg, entries, tokens, account, auth, hashPassword, verifyPassword,
+    ...fake, ...mail, ...bg, warn, entries, tokens, account, auth, hashPassword, verifyPassword,
     advance: (ms: number) => vi.setSystemTime(Date.now() + ms),
     now: () => new Date(),
     user: () => fake.users.get(EMAIL)!,
@@ -94,6 +98,7 @@ describe("email verification", () => {
     expect(t.sent).toHaveLength(1);
     expect(t.sent[0]!.to).toBe(EMAIL);
     expect(t.sent[0]!.text).toContain(`${BASE}/verify-email#token=${token}`);
+    expect(t.sent[0]!.text.split("\n")).toContain(token); // and the bare token on its own line
     expect(t.verificationTokens).toHaveLength(1);
     const row = t.verificationTokens[0]!;
     expect(row.tokenHash).toBe(sha256Hex(token));
@@ -235,6 +240,7 @@ describe("forgot password", () => {
     const token = (await t.resetToken())!;
     expect(t.sent.length).toBe(sentBefore + 1);
     expect(t.sent.at(-1)!.text).toContain(`${BASE}/reset-password#token=${token}`);
+    expect(t.sent.at(-1)!.text.split("\n")).toContain(token);
     const row = t.verificationTokens.find((r) => r.tokenHash === sha256Hex(token))!;
     expect(row.purpose).toBe(TokenPurpose.PASSWORD_RESET);
     expect(row.expiresAt.getTime() - t.now().getTime()).toBe(RESET_TOKEN_TTL_MS);
@@ -261,6 +267,59 @@ describe("forgot password", () => {
     expect(() => t.account.requestPasswordReset(EMAIL, CTX)).not.toThrow();
     await t.flush();
     expect(t.errors).toHaveLength(1);
+  });
+});
+
+describe("global daily mail cap", () => {
+  it("skips mail past the cap, logs no address or id, and keeps the older link valid", async () => {
+    const t = setup({ mailDailyLimit: 2 });
+    await t.verified(); // email 1
+    const token = (await t.resetToken())!; // email 2
+    await t.resetToken(); // over the cap
+    expect(t.sent).toHaveLength(2);
+    expect(t.errors).toEqual([]);
+    expect(t.warn.mock.calls).toEqual([[{ limit: 2, purpose: "PASSWORD_RESET" }, "daily mail limit reached, email skipped"]]);
+    expect(t.entries.at(-1)).toMatchObject({ event: AuditEvent.PASSWORD_RESET_REQUESTED, metadata: { result: "daily_limit" } });
+    expect(await t.account.resetPassword(token, NEW_PW, CTX)).toBe(true);
+  });
+
+  it("is shared by all users; a capped registration is still created and can resend later", async () => {
+    const t = setup({ mailDailyLimit: 1 });
+    await t.register();
+    await t.auth.register("bob@example.com", PW, CTX);
+    await t.flush();
+    expect(t.users.has("bob@example.com")).toBe(true);
+    expect(t.sent).toHaveLength(1);
+    expect(t.entries.filter((e) => e.event === AuditEvent.EMAIL_VERIFICATION_SENT)).toHaveLength(1);
+
+    t.advance(MAIL_CAP_WINDOW_MS - 1);
+    t.account.resendVerification("bob@example.com", CTX);
+    await t.flush();
+    expect(t.sent).toHaveLength(1);
+    t.advance(1); // the first email is now 24 h old
+    t.account.resendVerification("bob@example.com", CTX);
+    await t.flush();
+    expect(t.sent.at(-1)!.to).toBe("bob@example.com");
+  });
+
+  it("a burst cannot overshoot, and unknown emails use up nothing", async () => {
+    const t = setup({ mailDailyLimit: 3 });
+    await t.verified();
+    for (let i = 0; i < 5; i++) t.account.requestPasswordReset("nobody@example.com", CTX);
+    for (let i = 0; i < 10; i++) t.account.requestPasswordReset(EMAIL, CTX);
+    await t.flush();
+    expect(t.sent).toHaveLength(3);
+  });
+
+  it("a failed count sends nothing and does not block later mail", async () => {
+    const t = setup();
+    await t.verified();
+    t.accountTx.verificationToken.count.mockRejectedValueOnce(new Error("db down"));
+    await t.resetToken();
+    expect(t.sent).toHaveLength(1);
+    expect(t.errors).toHaveLength(1);
+    await t.resetToken();
+    expect(t.sent).toHaveLength(2);
   });
 });
 

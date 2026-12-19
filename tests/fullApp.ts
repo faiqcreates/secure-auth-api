@@ -56,6 +56,8 @@ export function buildFullApp(envOverrides: Record<string, string> = {}, logger: 
     mailer: mail.mailer,
     background: bg.background,
     appBaseUrl: env.APP_BASE_URL,
+    mailDailyLimit: env.MAIL_DAILY_LIMIT,
+    logger,
     hashPassword,
     verifyPassword,
   });

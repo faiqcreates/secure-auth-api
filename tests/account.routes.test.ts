@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createAccessTokenService } from "../src/lib/jwt.js";
 import { createLogger, REDACT_PATHS } from "../src/lib/logger.js";
+import { MailSendError } from "../src/lib/mailer.js";
 import { generateOpaqueToken, readRefreshCookie } from "../src/lib/tokens.js";
 import { createAuthenticate } from "../src/middleware/authenticate.js";
 import {
@@ -42,6 +43,8 @@ function setup(envOverrides: Record<string, string> = {}, logger: Logger = creat
     mailer: mail.mailer,
     background: bg.background,
     appBaseUrl: env.APP_BASE_URL,
+    mailDailyLimit: env.MAIL_DAILY_LIMIT,
+    logger,
     hashPassword,
     verifyPassword,
   });
@@ -181,6 +184,52 @@ describe("POST /auth/verify-email", () => {
     const codes = [];
     for (let i = 0; i < 3; i++) codes.push((await t.post("/verify-email", { token: generateOpaqueToken() })).status);
     expect(codes).toEqual([400, 400, 429]);
+  });
+});
+
+describe("mail problems never change the response", () => {
+  const shape = (r: request.Response) => ({ status: r.status, text: r.text, headers: Object.keys(r.headers).sort() });
+  const ROUTES = ["/register", "/resend-verification", "/forgot-password"] as const;
+  const bodyFor = (path: string) => (path === "/register" ? { email: "new@example.com", password: PW } : { email: EMAIL });
+
+  /** An app with one unverified account, so every route below has real mail to send. */
+  async function ready(env: Record<string, string> = {}) {
+    const t = setup(env);
+    await t.post("/register", { email: EMAIL, password: PW });
+    await t.flush();
+    vi.mocked(t.mailer.send).mockClear();
+    return t;
+  }
+
+  it.each(ROUTES)("%s: a provider failure, a hung provider and the daily cap all look like success", async (path) => {
+    const ok = await ready();
+    const expected = shape(await ok.post(path, bodyFor(path)));
+    expect(expected.status).toBe(202);
+    await ok.flush();
+    expect(ok.mailer.send).toHaveBeenCalledTimes(1);
+
+    const failing = await ready();
+    vi.mocked(failing.mailer.send).mockRejectedValue(new MailSendError("MAIL_HTTP_500"));
+    expect(shape(await failing.post(path, bodyFor(path)))).toEqual(expected);
+    await failing.flush();
+    expect(failing.errors).toHaveLength(1);
+
+    // send() never settles: getting a response at all proves the route does not wait for it.
+    const hung = await ready();
+    vi.mocked(hung.mailer.send).mockReturnValue(new Promise<void>(() => undefined));
+    expect(shape(await hung.post(path, bodyFor(path)))).toEqual(expected);
+
+    const capped = await ready({ MAIL_DAILY_LIMIT: "1" }); // used up by the first registration
+    expect(shape(await capped.post(path, bodyFor(path)))).toEqual(expected);
+    await capped.flush();
+    expect(capped.mailer.send).not.toHaveBeenCalled();
+    expect(capped.errors).toEqual([]);
+  });
+
+  it.each(ROUTES)("%s: does not wait for the cap check", async (path) => {
+    const t = await ready();
+    t.accountTx.verificationToken.count.mockReturnValue(new Promise<number>(() => undefined));
+    expect((await t.post(path, bodyFor(path))).status).toBe(202);
   });
 });
 

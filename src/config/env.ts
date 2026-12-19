@@ -18,6 +18,9 @@ const csvOfOrigins = z
     ),
   );
 
+/** `KEY=` in an env file means "not set". */
+const emptyAsUnset = (v: unknown) => (v === "" ? undefined : v);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -60,6 +63,15 @@ const envSchema = z
       .string()
       .regex(/^https?:\/\/[a-z0-9.-]+(:\d{1,5})?$/i, "must be an origin like https://app.example.com")
       .default("http://localhost:5173"),
+    // Brevo HTTPS API. Both are required in production (enforced below); development and test use the mock mailer.
+    MAIL_API_KEY: z.preprocess(
+      emptyAsUnset,
+      z.string().min(20, "looks too short to be an API key").regex(/^[\x21-\x7e]+$/, "must be printable ASCII with no spaces").optional(),
+    ),
+    // A sender address verified in Brevo. A plain address only, no display name.
+    MAIL_FROM: z.preprocess(emptyAsUnset, z.email("must be a plain email address").max(254).optional()),
+    // Most emails sent in any rolling 24 hours, across all users. Protects the provider quota and sender reputation.
+    MAIL_DAILY_LIMIT: z.coerce.number().int().min(1).max(100_000).default(200),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && !/[?&]sslmode=(require|verify-ca|verify-full)\b/.test(env.DATABASE_URL)) {
@@ -72,6 +84,12 @@ const envSchema = z
       ctx.addIssue({ code: "custom", path: ["APP_BASE_URL"], message: "must use https in production" });
     }
     if (env.NODE_ENV === "production") {
+      const issue = (key: string, message: string) => ctx.addIssue({ code: "custom", path: [key], message });
+      if (!env.MAIL_API_KEY) issue("MAIL_API_KEY", "is required in production");
+      if (!env.MAIL_FROM) issue("MAIL_FROM", "is required in production");
+      // With 0 hops, every client behind the platform's proxy would share one rate-limit bucket.
+      if (env.TRUST_PROXY < 1) issue("TRUST_PROXY", "must be set to the number of proxies (1 or more) in production");
+      if (env.CORS_ORIGINS.length === 0) issue("CORS_ORIGINS", "must list at least one https origin in production");
       for (const origin of env.CORS_ORIGINS) {
         if (!origin.startsWith("https://")) {
           ctx.addIssue({ code: "custom", path: ["CORS_ORIGINS"], message: "production origins must use https" });

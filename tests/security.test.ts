@@ -70,6 +70,9 @@ describe("no stack traces or internals in error responses", () => {
     APP_BASE_URL: "https://app.example.com",
     DATABASE_URL: "postgresql://u:p@db.example.com:5432/app?sslmode=require",
     JWT_SECRET: TEST_JWT_SECRET,
+    TRUST_PROXY: "1",
+    MAIL_API_KEY: "placeholder-not-a-real-key",
+    MAIL_FROM: "no-reply@example.com",
   };
   const exploding: AuthService = {
     register: async () => {

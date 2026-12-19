@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { Env } from "../config/env.js";
 
 export interface MailMessage {
   to: string;
@@ -20,7 +21,7 @@ export function maskEmail(email: string): string {
 }
 
 /**
- * MOCK mailer. There is no real email provider yet.
+ * MOCK mailer, for development and test only (production uses createBrevoMailer).
  * - development: prints the message (with its link) to the server console, so a developer
  *   can copy the link. This bypasses the pino logger on purpose: pino redacts tokens.
  * - test: sends nothing and prints nothing.
@@ -39,12 +40,66 @@ export function createMockMailer(nodeEnv: "development" | "test" | "production",
   };
 }
 
+const BREVO_URL = "https://api.brevo.com/v3/smtp/email";
+const MAIL_TIMEOUT_MS = 10_000;
+
+/** Carries a fixed, safe code only: never the key, the recipient, the link or the provider's reply. */
+export class MailSendError extends Error {
+  override name = "MailSendError";
+  constructor(readonly code: string) {
+    super("Email could not be sent");
+  }
+}
+
+export interface BrevoMailerOptions {
+  apiKey: string;
+  from: string;
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+}
+
+/** Sends plain-text mail through Brevo's HTTPS API. The URL is fixed, so no input can redirect the request. */
+export function createBrevoMailer({ apiKey, from, fetch: doFetch = fetch, timeoutMs = MAIL_TIMEOUT_MS }: BrevoMailerOptions): Mailer {
+  return {
+    async send(message) {
+      let res: Response;
+      try {
+        res = await doFetch(BREVO_URL, {
+          method: "POST",
+          headers: { "api-key": apiKey, "content-type": "application/json", accept: "application/json" },
+          body: JSON.stringify({
+            sender: { email: from },
+            to: [{ email: message.to }],
+            subject: message.subject,
+            textContent: message.text,
+          }),
+          redirect: "error", // never replay the key or the token to another host
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (err) {
+        // The original error is dropped on purpose: its message or cause could repeat request data.
+        throw new MailSendError((err as Error)?.name === "TimeoutError" ? "MAIL_TIMEOUT" : "MAIL_NETWORK");
+      }
+      // The reply is never read (it can echo the recipient), only released.
+      await res.body?.cancel().catch(() => undefined);
+      if (!res.ok) throw new MailSendError(`MAIL_HTTP_${res.status}`);
+    },
+  };
+}
+
+/** Brevo in production, the mock everywhere else. */
+export function createMailer(env: Pick<Env, "NODE_ENV" | "MAIL_API_KEY" | "MAIL_FROM">): Mailer {
+  if (env.NODE_ENV !== "production") return createMockMailer(env.NODE_ENV);
+  if (!env.MAIL_API_KEY || !env.MAIL_FROM) throw new MailerConfigError("MAIL_API_KEY and MAIL_FROM are required in production");
+  return createBrevoMailer({ apiKey: env.MAIL_API_KEY, from: env.MAIL_FROM });
+}
+
 export type Background = (task: () => Promise<void>) => void;
 
 /**
  * Runs work (DB lookups, token creation, mail) after the HTTP response is decided, so known and
  * unknown emails answer in the same time. Errors never reach the client; only the error name and
- * code are logged (Prisma or SMTP messages can echo addresses or tokens).
+ * code are logged (Prisma or mail errors can echo addresses or tokens).
  */
 export function createBackground(logger: Logger): Background {
   return (task) => {

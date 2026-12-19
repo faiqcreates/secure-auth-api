@@ -2,7 +2,7 @@ import { createApp } from "./app.js";
 import { EnvError, loadEnv } from "./config/env.js";
 import { createAccessTokenService } from "./lib/jwt.js";
 import { createLogger } from "./lib/logger.js";
-import { createBackground, createMockMailer, MailerConfigError } from "./lib/mailer.js";
+import { createBackground, createMailer, MailerConfigError } from "./lib/mailer.js";
 import { createAccountService } from "./modules/account/account.service.js";
 import { createAdminService } from "./modules/admin/admin.service.js";
 import { createDummyHash } from "./lib/password.js";
@@ -25,7 +25,7 @@ const logger = createLogger(env.LOG_LEVEL);
 
 let mailer;
 try {
-  mailer = createMockMailer(env.NODE_ENV);
+  mailer = createMailer(env);
 } catch (err) {
   // Refuse to start: a production server must never run on the mock mailer.
   console.error(err instanceof MailerConfigError ? err.message : "Failed to configure the mailer");
@@ -44,6 +44,8 @@ const accountService = createAccountService({
   mailer,
   background: createBackground(logger),
   appBaseUrl: env.APP_BASE_URL,
+  mailDailyLimit: env.MAIL_DAILY_LIMIT,
+  logger,
 });
 
 const authService = createAuthService({
@@ -56,6 +58,7 @@ const authService = createAuthService({
   lockoutThreshold: env.LOCKOUT_THRESHOLD,
   lockoutMinutes: env.LOCKOUT_MINUTES,
   refreshTtlDays: env.REFRESH_TOKEN_TTL_DAYS,
+  logger,
 });
 
 const app = createApp(env, logger, {
@@ -67,8 +70,15 @@ const app = createApp(env, logger, {
   audit,
 });
 
-const server = app.listen(env.PORT, () => {
-  logger.info({ port: env.PORT, env: env.NODE_ENV }, "server listening");
+// 0.0.0.0: hosts such as Render route traffic to the container's network interface, not to localhost.
+const HOST = "0.0.0.0";
+const server = app.listen(env.PORT, HOST, (err?: Error) => {
+  if (err) {
+    // For example EADDRINUSE. Express 5 passes listen errors here.
+    logger.fatal({ code: (err as NodeJS.ErrnoException).code }, "could not start listening");
+    process.exit(1);
+  }
+  logger.info({ host: HOST, port: env.PORT, env: env.NODE_ENV }, "server listening");
 });
 
 function shutdown(signal: string) {

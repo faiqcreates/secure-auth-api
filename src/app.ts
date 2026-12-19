@@ -79,13 +79,16 @@ export function createApp(env: Env, logger: Logger, deps: AppDeps = {}): Express
     }),
   );
 
+  // Before the rate limiter: the host polls this every few seconds, and a 429 would make it restart a
+  // healthy server. It is a constant reply with no DB access.
+  app.get(`${API_PREFIX}/health`, (_req, res) => {
+    res.json({ status: "ok" });
+  });
+
   app.use(globalRateLimit(env.RATE_LIMIT_WINDOW_MS, env.RATE_LIMIT_MAX));
   app.use(express.json({ limit: JSON_BODY_LIMIT, strict: true }));
 
   const api = express.Router();
-  api.get("/health", (_req, res) => {
-    res.json({ status: "ok" });
-  });
   if (deps.authService) api.use("/auth", createAuthRouter(deps.authService, env));
   if (deps.accountService && deps.authenticate) api.use("/auth", createAccountRouter(deps.accountService, env, deps.authenticate));
   if (deps.authenticate && deps.usersService) api.use("/users", createUsersRouter(deps.usersService, deps.authenticate));
