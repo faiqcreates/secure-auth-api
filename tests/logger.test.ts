@@ -22,11 +22,13 @@ describe("logger redaction", () => {
       {
         req: { headers: { authorization: "Bearer abc.def.ghi", cookie: "rt=secret-refresh" } },
         body: { email: "victim@example.com", password: "hunter2hunter2", token: "reset-123" },
+        mail: { apiKey: "key-in-config", headers: { "api-key": "key-in-header" } },
+        env: { MAIL_API_KEY: "key-in-env" },
       },
       "test",
     );
     const out = lines.join("");
-    for (const secret of ["abc.def.ghi", "secret-refresh", "victim@example.com", "hunter2hunter2", "reset-123"]) {
+    for (const secret of ["abc.def.ghi", "secret-refresh", "victim@example.com", "hunter2hunter2", "reset-123", "key-in-config", "key-in-header", "key-in-env"]) {
       expect(out).not.toContain(secret);
     }
     expect(out).toContain("[REDACTED]");

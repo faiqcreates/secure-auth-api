@@ -6,6 +6,67 @@ import { TEST_DB_URL, TEST_JWT_SECRET } from "./helpers.js";
 const loadEnv = (source: Record<string, string | undefined>) =>
   rawLoadEnv({ DATABASE_URL: TEST_DB_URL, JWT_SECRET: TEST_JWT_SECRET, ...source });
 
+/** A complete, valid production config (placeholders only). */
+const PROD = {
+  NODE_ENV: "production",
+  DATABASE_URL: "postgresql://u:p@h/db?sslmode=require",
+  APP_BASE_URL: "https://app.example",
+  CORS_ORIGINS: "https://app.example",
+  TRUST_PROXY: "1",
+  MAIL_API_KEY: "placeholder-not-a-real-key",
+  MAIL_FROM: "no-reply@app.example",
+};
+
+describe("production rules", () => {
+  it("accepts a complete config, with Secure cookies by default", () => {
+    const env = loadEnv(PROD);
+    expect([env.COOKIE_SECURE, env.TRUST_PROXY, env.MAIL_DAILY_LIMIT]).toEqual([true, 1, 200]);
+  });
+
+  // One key broken at a time: the error must name that key and no other, and never show the value.
+  it.each([
+    ["CORS_ORIGINS", undefined],
+    ["CORS_ORIGINS", "http://app.example"],
+    ["CORS_ORIGINS", "https://app.example,http://b.example"],
+    ["TRUST_PROXY", undefined],
+    ["TRUST_PROXY", "0"],
+    ["JWT_SECRET", undefined],
+    ["JWT_SECRET", "x".repeat(31)],
+    ["COOKIE_SECURE", "false"],
+    ["APP_BASE_URL", undefined],
+    ["APP_BASE_URL", "http://app.example"],
+    ["DATABASE_URL", "postgresql://u:p@h/db"],
+    ["MAIL_API_KEY", undefined],
+    ["MAIL_API_KEY", ""],
+    ["MAIL_API_KEY", "too-short"],
+    ["MAIL_API_KEY", "placeholder-key-with\r\nX-Injected: 1"],
+    ["MAIL_FROM", undefined],
+    ["MAIL_FROM", ""],
+    ["MAIL_FROM", "not-an-email"],
+    ["MAIL_FROM", "a@app.example\r\nBcc: x@evil.example"],
+    ["MAIL_FROM", "App <no-reply@app.example>"],
+    ["MAIL_DAILY_LIMIT", "0"],
+    ["MAIL_DAILY_LIMIT", "unlimited"],
+  ])("refuses %s = %j", (key, value) => {
+    let message = "";
+    try {
+      loadEnv({ ...PROD, [key]: value });
+    } catch (err) {
+      expect(err).toBeInstanceOf(EnvError);
+      message = (err as Error).message;
+    }
+    const keys = message.split("\n").slice(1).map((line) => line.trim().split(/[.:]/)[0]);
+    expect([...new Set(keys)]).toEqual([key]);
+    if (value && value !== "false" && value !== "0") expect(message).not.toContain(value);
+  });
+
+  it("development and test need no mail settings", () => {
+    for (const NODE_ENV of ["development", "test"]) {
+      expect(loadEnv({ NODE_ENV, MAIL_API_KEY: "", MAIL_FROM: "" }).MAIL_API_KEY).toBeUndefined();
+    }
+  });
+});
+
 describe("env validation", () => {
   it("applies safe defaults", () => {
     const env = loadEnv({});
@@ -71,11 +132,7 @@ describe("env validation", () => {
   });
 
   it("accepts a TLS DATABASE_URL in production", () => {
-    const env = loadEnv({
-      NODE_ENV: "production",
-      DATABASE_URL: "postgresql://u:p@h.neon.tech/db?sslmode=require",
-      APP_BASE_URL: "https://app.example",
-    });
+    const env = loadEnv({ ...PROD, DATABASE_URL: "postgresql://u:p@h.neon.tech/db?sslmode=require" });
     expect(env.DATABASE_URL).toContain("sslmode=require");
   });
 

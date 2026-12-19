@@ -17,6 +17,12 @@ export const REDACT_PATHS = [
   "*.token",
   "*.accessToken",
   "*.refreshToken",
+  "apiKey",
+  "*.apiKey",
+  "MAIL_API_KEY",
+  "*.MAIL_API_KEY",
+  '*["api-key"]',
+  '*.headers["api-key"]',
   "email",
   "*.email",
 ];

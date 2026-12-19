@@ -32,6 +32,7 @@ export interface FakeRefreshToken extends RefreshTokenRow {
 
 export interface FakeVerificationToken extends TokenRow {
   tokenHash: string;
+  createdAt: Date;
 }
 
 /**
@@ -164,15 +165,16 @@ export function createFakeDb(opts: { autoVerify?: boolean } = {}) {
       }),
     },
     verificationToken: {
+      count: vi.fn<VerificationTokenDb["count"]>(async ({ where }) => verificationTokens.filter((t) => t.createdAt > where.createdAt.gt).length),
       findUnique: vi.fn<VerificationTokenDb["findUnique"]>(async ({ where }) => {
         const t = verificationTokens.find((r) => r.tokenHash === where.tokenHash);
         if (!t) return null;
-        const { tokenHash: _h, ...row } = t;
+        const { tokenHash: _h, createdAt: _c, ...row } = t;
         return { ...row };
       }),
       create: vi.fn<VerificationTokenDb["create"]>(async ({ data }) => {
         const id = randomUUID();
-        verificationTokens.push({ id, ...data, usedAt: null });
+        verificationTokens.push({ id, ...data, usedAt: null, createdAt: new Date() });
         return { id };
       }),
       // Atomic like SQL: filter and write with no await in between.

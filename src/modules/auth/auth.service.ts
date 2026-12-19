@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Logger } from "pino";
 import type { AccessTokenService } from "../../lib/jwt.js";
 import { ACCESS_TOKEN_TTL_SECONDS } from "../../lib/jwt.js";
 import { hashPassword as realHash, verifyPassword as realVerify } from "../../lib/password.js";
@@ -31,8 +32,16 @@ export interface AuthDb {
   };
   refreshToken: RefreshTokenDb;
   /** Interactive transaction: every refresh-token step of a rotation runs inside one. */
-  $transaction<R>(fn: (tx: { refreshToken: RefreshTokenDb }) => Promise<R>): Promise<R>;
+  $transaction<R>(
+    fn: (tx: { refreshToken: RefreshTokenDb }) => Promise<R>,
+    options: { maxWait: number; timeout: number },
+  ): Promise<R>;
 }
+
+/** How long a refresh may wait for a database connection before its transaction starts (Prisma default: 2 s). */
+export const ROTATION_TX_MAX_WAIT_MS = 10_000;
+/** How long the rotation may run once started, including waiting on a concurrent claim's row lock (Prisma default: 5 s). */
+export const ROTATION_TX_TIMEOUT_MS = 10_000;
 
 export interface RefreshTokenRow {
   id: string;
@@ -77,6 +86,8 @@ export interface AuthServiceDeps {
    * at once (the mail goes out in the background), so new and duplicate emails take the same time.
    */
   onRegistered?: (user: { id: string; email: string }, ctx: RequestContext) => void;
+  /** Reports a failed rotation transaction, which clients only see as a generic 401. */
+  logger?: Pick<Logger, "warn">;
   /** Injectable for tests. */
   hashPassword?: (plain: string) => Promise<string>;
   verifyPassword?: (hash: string, plain: string) => Promise<boolean>;
@@ -106,9 +117,13 @@ type Rotation =
   | { kind: "reuse"; userId: string; revoked: number; reason: "already_used" | "lost_race" }
   | { kind: "invalid" };
 
-function isUniqueViolation(err: unknown): boolean {
-  return typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === "P2002";
+function hasCode(err: unknown, code: string): boolean {
+  return typeof err === "object" && err !== null && "code" in err && (err as { code: unknown }).code === code;
 }
+
+const isUniqueViolation = (err: unknown) => hasCode(err, "P2002");
+/** Prisma's transaction API error: it could not start within maxWait, or it ran past timeout. */
+const isTransactionFailure = (err: unknown) => hasCode(err, "P2028");
 
 export function createAuthService(deps: AuthServiceDeps): AuthService {
   const hash = deps.hashPassword ?? realHash;
@@ -150,7 +165,7 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
       });
       await tx.refreshToken.update({ where: { id: row.id }, data: { replacedById: child.id }, select: { id: true } });
       return { kind: "rotated", userId: row.userId, refreshToken };
-    });
+    }, { maxWait: ROTATION_TX_MAX_WAIT_MS, timeout: ROTATION_TX_TIMEOUT_MS });
   }
 
   return {
@@ -244,7 +259,16 @@ export function createAuthService(deps: AuthServiceDeps): AuthService {
     },
 
     async refresh(rawToken, ctx) {
-      const result = await rotate(rawToken);
+      let result: Rotation;
+      try {
+        result = await rotate(rawToken);
+      } catch (err) {
+        if (!isTransactionFailure(err)) throw err;
+        // Fail closed: no confirmed rotation means no tokens, and the same answer as any bad token.
+        // Not retried, and only the code is logged: Prisma messages can repeat query arguments.
+        deps.logger?.warn({ code: "P2028" }, "refresh rotation transaction failed");
+        return FAIL;
+      }
       // Audit after the transaction commits, so a revoked family stays revoked even if auditing fails.
       if (result.kind === "reuse") {
         await audit.record({

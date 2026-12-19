@@ -122,6 +122,20 @@ describe("POST /auth/refresh", () => {
     expect((await post(t, REFRESH, `refresh_token=${t.cookie}`)).status).toBe(200);
   });
 
+  it("a transaction that cannot start looks exactly like an unknown token and leaks nothing", async () => {
+    const t = await loggedIn();
+    const shape = (r: request.Response) => ({ status: r.status, text: r.text, setCookie: r.headers["set-cookie"], cache: r.headers["cache-control"] });
+    const unknown = shape(await post(t, REFRESH, `refresh_token=${generateOpaqueToken()}`));
+    vi.spyOn(t.db, "$transaction").mockRejectedValueOnce(
+      Object.assign(new Error("Transaction API error: Unable to start a transaction in the given time."), { code: "P2028" }),
+    );
+    const res = await post(t, REFRESH, `refresh_token=${t.cookie}`);
+    expect(shape(res)).toEqual(unknown);
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({ error: "Invalid session" });
+    expect(JSON.stringify([res.text, res.headers])).not.toMatch(/prisma|transaction|P2028/i);
+  });
+
   it("malformed cookies never reach the service", async () => {
     const t = await loggedIn();
     await post(t, REFRESH, "refresh_token=not-a-token");
