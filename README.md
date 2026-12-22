@@ -1,4 +1,5 @@
 # secure-auth-api
+**Demo video:** https://youtu.be/FHwiLCFx_X8
 
 A hand-built authentication API (Node 22, TypeScript, Express 5, Prisma, PostgreSQL on Neon). It covers registration, login, sessions, email verification, password reset and role-based access control, and every security decision is written down and tested.
 
