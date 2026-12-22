@@ -2,7 +2,9 @@
 
 A hand-built authentication API (Node 22, TypeScript, Express 5, Prisma, PostgreSQL on Neon). It covers registration, login, sessions, email verification, password reset and role-based access control, and every security decision is written down and tested.
 
-**Status:** all six build steps are done (see [PROGRESS.md](PROGRESS.md)). It is not deployed: it still needs a real email provider (see [Deploying later](#deploying-later)).
+**Status:** all build steps are done (see [PROGRESS.md](PROGRESS.md)). It runs on Render with Neon Postgres and sends email through Brevo (see [Deployment](#deployment)).
+
+**Live API:** https://secure-auth-api-wa89.onrender.com (try [`/api/v1/health`](https://secure-auth-api-wa89.onrender.com/api/v1/health)). It is on Render's free plan, which sleeps after a period of no traffic, so the first request can take about a minute.
 
 ## The problem
 
@@ -64,18 +66,22 @@ flowchart TD
 
 Code layout: `src/app.ts` (middleware chain), `src/middleware/` (authenticate, requireRole, rate limits, Origin check, error handler), `src/modules/{auth,account,users,admin,audit}/` (routes, schemas, services), `src/lib/` (JWT, password hashing, tokens, logger, mailer), `prisma/` (schema, migrations, seed).
 
-## Run locally
+## Quick start
 
 You need Node 22.9 or later and a PostgreSQL database (a free Neon project works).
 
 ```bash
+git clone https://github.com/faiqcreates/secure-auth-api.git
+cd secure-auth-api
 npm ci
-cp .env.example .env        # fill in the values; every key is listed there, with no values
+cp .env.example .env        # then replace the placeholders (see below)
 npm run prisma:generate     # generates the Prisma client into src/generated/
-npm run db:deploy           # applies the migrations in prisma/migrations
+npm run db:deploy           # applies the migrations in prisma/migrations (uses DIRECT_URL)
 npm run db:seed             # optional: creates an ADMIN from SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD (refuses in production)
 npm run dev                 # http://localhost:3000/api/v1/health
 ```
+
+In `.env`, at minimum set `DATABASE_URL` and `DIRECT_URL` to your Neon pooled and direct connection strings, and set `JWT_SECRET` to 32 random bytes (the command is in `.env.example`). The `CHANGE_ME` placeholders are too short to pass validation, so the server will not start until you replace them. Locally, `MAIL_API_KEY` and `MAIL_FROM` are not used: development always uses the console mock mailer.
 
 | Script | Purpose |
 |---|---|
@@ -86,7 +92,7 @@ npm run dev                 # http://localhost:3000/api/v1/health
 | `npm run db:migrate` / `db:deploy` / `db:seed` | Prisma migrate (dev), migrate deploy, and the admin seed |
 
 ### Verify an account in development
-There is no real email provider yet. In development the mock mailer prints each email to the **server console**:
+In development the mock mailer prints each email to the **server console** instead of sending it:
 
 ```
 [dev-mailer] to=a***@example.com subject="Verify your email"
@@ -133,20 +139,68 @@ The full threat model, every mitigation, the audit-event list, the OWASP Top 10 
 
 - **Threat model.** The attackers are anonymous clients and bots, a logged-in user trying to escalate, someone holding a stolen token, a malicious site using the victim's cookies, and someone reading a DB backup or the logs. Every input crossing the client → API boundary is validated, and the role is only ever read from the database.
 - **Defences**, matched to those threats: argon2id; hashed and rotated refresh tokens with reuse detection; same responses and argon2 work for every login outcome; lockout plus three kinds of rate limit; SameSite=Strict cookies plus an Origin check; RBAC from the database; strict schemas; Prisma only; an audit log without secrets; and generic errors.
-- **Known limits, stated honestly:** no MFA, in-memory rate limits (one instance only), a mock mailer, no maximum session age, and access tokens stay valid up to 10 minutes after logout.
+- **Known limits, stated honestly:** no MFA, in-memory rate limits (one instance only), no maximum session age, and access tokens stay valid up to 10 minutes after logout. See [Known limitations](#known-limitations-and-what-i-would-do-next).
 
 ## Client notes
 - Send refresh, logout and change-password from the browser with `credentials: "include"`, from an allowed origin. Requests without an `Origin` header are refused.
 - Serialize refresh calls (one in flight, across tabs). Two parallel refreshes with the same cookie count as token theft and log the user out.
 - After a password change, replace the stored access token with the one in the response.
 
-## Deploying later
+## Deployment
 
-It is not deployed yet. Before production:
+The live instance uses three free services: a **Render** web service (Node), a **Neon** Postgres database, and **Brevo** for transactional email (its HTTPS API, not SMTP).
 
-1. **Email:** add a real email provider behind the `Mailer` interface (`src/lib/mailer.ts`). With `NODE_ENV=production` the server refuses to start on the mock.
-2. **Host:** any Node 22 host behind HTTPS works (a container or a PaaS). Run `npm ci && npm run prisma:generate && npm run build`, then `npm run db:deploy` (it uses `DIRECT_URL`), then `npm start`.
-3. **Config:** set `NODE_ENV=production`. Production config validation already requires `DATABASE_URL` with `sslmode=require`, https `CORS_ORIGINS` and `APP_BASE_URL`, and `COOKIE_SECURE=true`. You also need a fresh 32-byte `JWT_SECRET`, and `TRUST_PROXY` set to the real number of proxies (usually 1).
-4. **Scaling:** before running more than one instance, move the rate-limit counters to a shared store such as Redis.
-5. **First admin:** the seed refuses to run in production. Register normally, then set `role = 'ADMIN'` for that user directly in the database.
-6. **Operations:** add a scheduled job that deletes expired token rows, and alerting on audit events such as `REFRESH_TOKEN_REUSE` and `ROLE_DENIED`.
+**Render web service settings**
+
+| Setting | Value |
+|---|---|
+| Runtime | Node (22.9 or later) |
+| Build command | `npm ci --include=dev && npm run prisma:generate && npm run build && npm run db:deploy` |
+| Start command | `npm start` |
+| Health check path | `/api/v1/health` |
+
+`--include=dev` is needed because `NODE_ENV=production` would otherwise make `npm ci` skip TypeScript and the Prisma CLI, which the build needs. `npm run db:deploy` applies pending migrations through `DIRECT_URL` and never resets data. Render sets `PORT` itself.
+
+**Environment variables** (set in the Render dashboard; never commit values)
+
+- Required in production: `NODE_ENV` (`production`), `DATABASE_URL` (Neon pooled, with `sslmode=require`), `DIRECT_URL` (Neon direct, for migrations), `JWT_SECRET` (32 random bytes), `CORS_ORIGINS` (at least one https origin), `TRUST_PROXY` (1 or more; the number of proxies in front of the app), `APP_BASE_URL` (https), `MAIL_API_KEY` (Brevo API key), `MAIL_FROM` (a sender verified in Brevo).
+- Optional, with safe defaults: `LOG_LEVEL`, `JWT_ISSUER`, `JWT_AUDIENCE`, `REFRESH_TOKEN_TTL_DAYS`, `COOKIE_SECURE` (must stay `true`), `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `LOCKOUT_THRESHOLD`, `LOCKOUT_MINUTES`, `AUTH_RATE_LIMIT_WINDOW_MS`, `AUTH_RATE_LIMIT_IP_MAX`, `AUTH_RATE_LIMIT_EMAIL_MAX`, `MAIL_RATE_LIMIT_EMAIL_MAX`, `MAIL_DAILY_LIMIT`.
+- Not used in production: `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `TEST_DATABASE_URL`.
+
+The server validates all of this at boot and refuses to start in production without `sslmode=require`, https origins, a Brevo key and sender, secure cookies, or a `TRUST_PROXY` of at least 1. Error messages name the bad key, never its value.
+
+### Verifying an account on the live API
+
+There is no frontend yet. The verification email links to `APP_BASE_URL/verify-email#token=...`, a page that does not exist, so the link itself will not work. The email also prints the token on its own; send it to the API directly:
+
+```bash
+curl -X POST https://secure-auth-api-wa89.onrender.com/api/v1/auth/verify-email \
+  -H "Content-Type: application/json" -d '{"token":"<token from the email>"}'
+```
+
+Password reset works the same way: take the token from the email and send `{"token":"...","newPassword":"..."}` to `POST /api/v1/auth/reset-password`.
+
+### Creating the first admin
+
+The seed refuses to run when `NODE_ENV=production`, and no API route can grant a role (by design). To create the first admin:
+
+1. Register with `POST /api/v1/auth/register`.
+2. Verify the email with the token, as above.
+3. In the Neon SQL editor, promote that user:
+
+   ```sql
+   UPDATE "User" SET role = 'ADMIN' WHERE email = 'you@example.com';
+   ```
+
+The role is read from the database on every request, so the change applies to the next request; no new login is needed.
+
+## Known limitations and what I would do next
+
+- **No frontend.** Email links point to pages that do not exist yet; tokens have to be sent to the API by hand. Next: a small frontend with verify-email and reset-password pages that read the token from the `#fragment`.
+- **Cold starts.** The free Render plan sleeps when idle (first request about a minute), and Neon's free compute also scales to zero.
+- **Single instance only.** Rate-limit counters live in memory, and emails are sent in the background inside the process, so an email can be lost if the instance stops mid-send. Next: Redis for rate limits and a job queue for email.
+- **The daily email cap is global.** `MAIL_DAILY_LIMIT` protects the Brevo quota, but someone spreading requests across many addresses could use it up and delay real users' emails for up to 24 hours. Next: alerting when the cap is hit, and a CAPTCHA on mail-sending routes.
+- **No MFA, and no maximum session age.** A refresh family can live indefinitely while it keeps rotating. Next: TOTP or passkeys, and an absolute session lifetime.
+- **Access tokens are not revocable.** After logout an access token stays valid for up to 10 minutes. This is the accepted trade-off of short-lived JWTs.
+- **Manual operations.** Expired token rows are not cleaned up automatically, roles are changed only in SQL, and there is no alerting on audit events such as `REFRESH_TOKEN_REUSE` or `ROLE_DENIED`. Next: a scheduled cleanup job, an audited admin endpoint to change roles, and alerts.
+- **Email deliverability.** Messages may land in spam unless the sender's domain is authenticated (SPF, DKIM, DMARC) in Brevo.
