@@ -18,7 +18,7 @@
     "db:seed": "prisma db seed"
   },
   "dependencies": {
-    "@neon/config": "^1.16.0",
+    "@neon/config": "^1.18.1",
     "@neon/env": "^2.1.27",
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
